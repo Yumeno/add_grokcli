@@ -141,9 +141,9 @@ command -v "$grok_bin" >/dev/null 2>&1 || [[ -x "$grok_bin" ]] || fail 1 "'grok'
 
 args=(--prompt-file "$owned_prompt" --cwd "$work_dir" --output-format streaming-json --no-auto-update --disable-web-search --no-subagents --max-turns "$turns")
 if [[ "$mode" == "ask" ]]; then
-    args+=(--permission-mode dontAsk --sandbox read-only --tools read_file,grep,list_dir --disallowed-tools run_terminal_cmd,search_replace,image_gen,image_edit,reference_to_video,image_to_video,web_search,web_fetch,Agent)
+    args+=(--permission-mode dontAsk --sandbox read-only --tools read_file,grep,list_dir --disallowed-tools run_terminal_cmd,search_replace,image_gen,image_edit,reference_to_video,image_to_video,web_search,web_fetch,Agent,task,todo_write)
 else
-    args+=(--permission-mode acceptEdits --sandbox workspace --disallowed-tools run_terminal_cmd,image_gen,image_edit,reference_to_video,image_to_video,web_search,web_fetch,Agent --deny Bash)
+    args+=(--permission-mode acceptEdits --sandbox workspace --tools read_file,grep,list_dir,search_replace --disallowed-tools run_terminal_cmd,image_gen,image_edit,reference_to_video,image_to_video,web_search,web_fetch,Agent,task,todo_write --deny Bash)
 fi
 [[ -n "$model" ]] && args+=(--model "$model")
 [[ -n "$session_id" ]] && args+=(--session-id "$session_id")
@@ -229,7 +229,7 @@ if saw_error:
 if not saw_end:
     print("[GROK_WRAPPER_ERROR] grok stream ended without an end event.", file=sys.stdout)
     sys.exit(1)
-if stop != "end_turn":
+if stop.replace("_", "").lower() != "endturn":
     extra = f"\n[GROK_DENIED_ACTIONS] {', '.join(denied)}" if denied else ""
     print(f"[GROK_WRAPPER_ERROR] grok stopped with stopReason {stop}.{extra}", file=sys.stdout)
     sys.exit(1)

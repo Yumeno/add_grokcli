@@ -212,13 +212,14 @@ if ($Mode -eq "ask") {
         "--permission-mode", "dontAsk",
         "--sandbox", "read-only",
         "--tools", "read_file,grep,list_dir",
-        "--disallowed-tools", "run_terminal_cmd,search_replace,image_gen,image_edit,reference_to_video,image_to_video,web_search,web_fetch,Agent"
+        "--disallowed-tools", "run_terminal_cmd,search_replace,image_gen,image_edit,reference_to_video,image_to_video,web_search,web_fetch,Agent,task,todo_write"
     )
 } else {
     $grokArgs += @(
         "--permission-mode", "acceptEdits",
         "--sandbox", "workspace",
-        "--disallowed-tools", "run_terminal_cmd,image_gen,image_edit,reference_to_video,image_to_video,web_search,web_fetch,Agent",
+        "--tools", "read_file,grep,list_dir,search_replace",
+        "--disallowed-tools", "run_terminal_cmd,image_gen,image_edit,reference_to_video,image_to_video,web_search,web_fetch,Agent,task,todo_write",
         "--deny", "Bash"
     )
 }
@@ -352,7 +353,7 @@ try {
     if (-not $anyValidEvent) { Fail 1 "grok returned unparseable or empty output.$(Get-StderrTail $stderr)" }
     if ($sawError) { Fail 1 "grok reported an error: $errorMessage.$(Get-StderrTail $stderr)" }
     if (-not $sawEnd) { Fail 1 "grok stream ended without an end event.$(Get-StderrTail $stderr)" }
-    if ($stopReason -ne "end_turn") {
+    if ($stopReason -notmatch '^(?i)end_?turn$') {
         $extra = ""
         if ($denied.Count) { $extra = "`n[GROK_DENIED_ACTIONS] $deniedText" }
         Fail 1 "grok stopped with stopReason $stopReason.$extra"

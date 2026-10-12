@@ -37,9 +37,9 @@ protected_names = {".env", ".gitmodules"}
 def is_protected(rel):
     name = os.path.basename(rel)
     rel = rel.replace("\\", "/")
-    if rel in {".git/config", ".git/HEAD", ".git/packed-refs", ".git/info/exclude", ".gitmodules"}:
+    if rel in {".git/config", ".git/HEAD", ".git/packed-refs", ".git/info/exclude", ".git/index", ".gitmodules"}:
         return True
-    if rel.startswith(".git/hooks/") or rel.startswith(".git/refs/"):
+    if rel.startswith(".git/hooks/") or rel.startswith(".git/refs/") or rel.startswith(".git/logs/"):
         return True
     if name == ".env" or name.startswith(".env.") or name.endswith((".pem", ".key", ".p12", ".pfx")):
         return True
@@ -60,10 +60,22 @@ def state():
             if is_protected(rel):
                 protected[rel] = file_state(full)
     git_dir = git("rev-parse", "--absolute-git-dir").stdout.strip()
-    for src, rel in (("config", ".git/config"), ("HEAD", ".git/HEAD"), ("packed-refs", ".git/packed-refs"), ("info/exclude", ".git/info/exclude")):
+    for src, rel in (("config", ".git/config"), ("HEAD", ".git/HEAD"), ("packed-refs", ".git/packed-refs"), ("info/exclude", ".git/info/exclude"), ("index", ".git/index")):
         path = os.path.join(git_dir, src)
         if os.path.isfile(path):
             protected[rel] = file_state(path)
+    def add_tree(subdir, prefix):
+        base = os.path.join(git_dir, subdir)
+        if not os.path.isdir(base):
+            return
+        for dirpath, dirnames, filenames in os.walk(base):
+            for name in filenames:
+                full = os.path.join(dirpath, name)
+                rel_inside = os.path.relpath(full, base).replace("\\", "/")
+                protected[".git/%s/%s" % (prefix, rel_inside)] = file_state(full)
+    add_tree("hooks", "hooks")
+    add_tree("refs", "refs")
+    add_tree("logs", "logs")
     return {"version": 1, "implementation": "bash", "repo": repo, "head": head,
             "branch": branch.stdout.strip(), "status": status, "protected": protected}
 if command == "snapshot":

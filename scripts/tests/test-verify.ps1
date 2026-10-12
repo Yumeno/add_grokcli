@@ -46,6 +46,31 @@ try {
         if ($result.Code -ne 3 -or $result.Text -notmatch 'protected change: \.env') { throw $result.Text }
         Remove-Item -LiteralPath (Join-Path $Repo ".env") -Force
     }
+    Case "protected index and reflog change" {
+        $extra = Join-Path $Repo "staged.txt"
+        $log = Join-Path $Repo ".git\logs\HEAD"
+        $logBytes = [IO.File]::ReadAllBytes($log)
+        try {
+            [IO.File]::WriteAllText($extra, "staged", (New-Object Text.UTF8Encoding($false)))
+            git -C $Repo add -- staged.txt
+            if ($LASTEXITCODE -ne 0) { throw "git add failed" }
+            $result = Run @("check", "-Repo", $Repo, "-Snapshot", $Snap)
+            if ($result.Code -ne 3 -or $result.Text -notmatch 'protected change: \.git/index') { throw $result.Text }
+        } finally {
+            git -C $Repo reset -q
+            if (Test-Path -LiteralPath $extra) { Remove-Item -LiteralPath $extra -Force }
+        }
+        try {
+            $mutated = New-Object byte[] ($logBytes.Length + 1)
+            [Array]::Copy($logBytes, $mutated, $logBytes.Length)
+            $mutated[$logBytes.Length] = 10
+            [IO.File]::WriteAllBytes($log, $mutated)
+            $result = Run @("check", "-Repo", $Repo, "-Snapshot", $Snap)
+            if ($result.Code -ne 3 -or $result.Text -notmatch 'protected change: \.git/logs/HEAD') { throw $result.Text }
+        } finally {
+            [IO.File]::WriteAllBytes($log, $logBytes)
+        }
+    }
     Case "dirty snapshot refused" {
         [IO.File]::WriteAllText((Join-Path $Repo "dirty.txt"), "x", (New-Object Text.UTF8Encoding($false)))
         $other = Join-Path $Root "other.json"

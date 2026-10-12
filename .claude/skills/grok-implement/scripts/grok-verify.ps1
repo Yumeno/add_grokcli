@@ -33,7 +33,8 @@ function Relative([string]$Path) {
 function Protected([string]$Path) {
     $p = $Path.Replace("\","/"); $name = [IO.Path]::GetFileName($p)
     return ($p -ieq ".git/config" -or $p -ieq ".git/HEAD" -or $p -ieq ".git/packed-refs" -or
-        $p -ieq ".git/info/exclude" -or $p -ilike ".git/hooks/*" -or $p -ilike ".git/refs/*" -or
+        $p -ieq ".git/info/exclude" -or $p -ieq ".git/index" -or $p -ilike ".git/hooks/*" -or
+        $p -ilike ".git/refs/*" -or $p -ilike ".git/logs/*" -or
         $p -ieq ".gitmodules" -or $name -ieq ".env" -or
         $name -ilike ".env.*" -or $name -imatch '\.(pem|key|p12|pfx)$')
 }
@@ -52,7 +53,7 @@ function ProtectedState {
         $rel = Relative $item.FullName; if (Protected $rel) { $state[$rel] = FileState $item.FullName }
     }
     $gitDir = Invoke-Git @("rev-parse","--absolute-git-dir")
-    foreach ($entry in @(@("config",".git/config"),@("HEAD",".git/HEAD"),@("packed-refs",".git/packed-refs"),@("info/exclude",".git/info/exclude"))) {
+    foreach ($entry in @(@("config",".git/config"),@("HEAD",".git/HEAD"),@("packed-refs",".git/packed-refs"),@("info/exclude",".git/info/exclude"),@("index",".git/index"))) {
         $path = Join-Path $gitDir $entry[0]
         if (Test-Path -LiteralPath $path -PathType Leaf) { $state[$entry[1]] = FileState $path }
     }
@@ -68,6 +69,13 @@ function ProtectedState {
         foreach ($item in Get-ChildItem -LiteralPath $refs -Recurse -Force -File) {
             $rel = $item.FullName.Substring($refs.Length).TrimStart("\","/").Replace("\","/")
             $state[".git/refs/$rel"] = FileState $item.FullName
+        }
+    }
+    $logs = Join-Path $gitDir "logs"
+    if (Test-Path -LiteralPath $logs -PathType Container) {
+        foreach ($item in Get-ChildItem -LiteralPath $logs -Recurse -Force -File) {
+            $rel = $item.FullName.Substring($logs.Length).TrimStart("\","/").Replace("\","/")
+            $state[".git/logs/$rel"] = FileState $item.FullName
         }
     }
     return $state

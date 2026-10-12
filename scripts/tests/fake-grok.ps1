@@ -29,6 +29,6 @@ if ($mode -eq "error") { Write-Line @{ type = "error"; message = "boom" } }
 if ($mode -ne "empty" -and $mode -ne "denied" -and $mode -ne "error") {
     Write-Line @{ type = "text"; data = "fake response" }
 }
-$stop = if ($env:FAKE_STOP) { $env:FAKE_STOP } else { "end_turn" }
+$stop = if ($env:FAKE_STOP) { $env:FAKE_STOP } else { "EndTurn" }
 Write-Line @{ type = "end"; stopReason = $stop; sessionId = "00000000-0000-0000-0000-000000000001" }
 exit 0

@@ -27,7 +27,7 @@ powershell -ExecutionPolicy Bypass -NoProfile -File "<解決したscripts>/grok-
 bash "<解決したscripts>/grok-implement.sh" --spec-file "/absolute/spec.txt" --repo "/absolute/repo"
 ```
 
-helperは実装モードでGrokを起動する。ファイル編集は許可し、シェル、Web、画像生成、サブエージェントは渡さない。`--sandbox workspace` はLinuxとmacOSでは書き込み範囲を制限する。Windowsではこのsandboxは適用されず、警告のあと制限なしで動く。Windowsでの実効境界はツールのdenylistである。
+helperは実装モードでGrokを起動する。編集は `search_replace`、読み取りは `read_file`、`grep`、`list_dir` に限る。シェル、Web、画像生成、サブエージェント、`task`、`todo_write` は渡さない。`--sandbox workspace` はLinuxとmacOSでは書き込み範囲を制限する。Windowsではこのsandboxは適用されず、警告のあと制限なしで動く。Windowsでの実効境界はツールの allowlist と denylist である。`--prompt-file` が headless の `-p` と同じくこれらのフラグを有効にするかは、実 CLI では未確認である。
 
 ## 呼び出し元が回すループ
 

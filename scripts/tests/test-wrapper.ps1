@@ -76,9 +76,14 @@ try {
         $result = Run @("-Mode", "implement", "-Prompt", "edit", "-WorkDir", $Work, "-SessionId", $session)
         if ($result.Code -ne 0) { throw $result.Text }
         $argv = Argv
-        foreach ($value in @("--permission-mode", "acceptEdits", "--sandbox", "workspace", "--deny", "Bash", "--session-id", $session)) {
+        foreach ($value in @("--permission-mode", "acceptEdits", "--sandbox", "workspace", "--tools", "read_file,grep,list_dir,search_replace", "--deny", "Bash", "--session-id", $session)) {
             if ($argv -notcontains $value) { throw "argv missing $value" }
         }
+        $deniedTools = ""
+        for ($i = 0; $i -lt $argv.Count - 1; $i++) {
+            if ($argv[$i] -eq "--disallowed-tools") { $deniedTools = $argv[$i + 1] }
+        }
+        if ($deniedTools -notmatch 'task' -or $deniedTools -notmatch 'todo_write' -or $deniedTools -notmatch 'run_terminal_cmd') { throw "implement denylist incomplete: $deniedTools" }
         if ($argv -contains "dontAsk") { throw "implement mode must not use dontAsk" }
     }
     Case "resume uuid only" {
@@ -148,6 +153,16 @@ try {
         $env:FAKE_MODE = "error"
         $result = Run @("-Prompt", "x", "-WorkDir", $Work)
         if ($result.Code -eq 0 -or $result.Text -notmatch 'boom') { throw $result.Text }
+    }
+    Case "end turn aliases" {
+        $env:FAKE_MODE = "success"
+        $env:FAKE_STOP = "EndTurn"
+        $result = Run @("-Prompt", "x", "-WorkDir", $Work)
+        if ($result.Code -ne 0) { throw $result.Text }
+        $env:FAKE_STOP = "end_turn"
+        $result = Run @("-Prompt", "x", "-WorkDir", $Work)
+        Remove-Item Env:FAKE_STOP -ErrorAction SilentlyContinue
+        if ($result.Code -ne 0) { throw $result.Text }
     }
     Case "utf-8 bom" {
         foreach ($name in @("grok-wrapper.ps1", "grok-verify.ps1", "grok-implement.ps1")) {

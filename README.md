@@ -61,9 +61,9 @@ bash scripts/install-for-antigravity.sh
 
 プロンプトは引数に展開しない。wrapper が UTF-8 の一時ファイルを作り、`grok --prompt-file` で渡す。headless は標準入力をプロンプトとして読まない。
 
-質問モードは `--permission-mode dontAsk`、`--sandbox read-only`、`--tools read_file,grep,list_dir`。実装モードは `--permission-mode acceptEdits`、`--sandbox workspace`、`--deny Bash`。どちらも `--yolo`、`--always-approve`、`--continue`、Web 検索、サブエージェント、シェル、画像生成を渡さない。
+質問モードは `--permission-mode dontAsk`、`--sandbox read-only`、`--tools read_file,grep,list_dir`。実装モードは `--permission-mode acceptEdits`、`--sandbox workspace`、`--tools read_file,grep,list_dir,search_replace`、`--deny Bash`。どちらも `--yolo`、`--always-approve`、`--continue`、Web 検索、サブエージェント、シェル、画像生成、`task`、`todo_write` を渡さない。正常終了の `stopReason` は `EndTurn` と `end_turn` の両方を成功とする。`thought` イベントは回答に混ぜない。
 
-`--sandbox` のカーネル強制は Linux と macOS にある。Windows では適用できず、警告のあと制限なしで動く。この端末での実効境界はツールの allowlist と denylist である。
+`--sandbox` のカーネル強制は Linux と macOS にある。Windows では適用できず、警告のあと制限なしで動く。この端末での実効境界はツールの allowlist と denylist である。Grok の README は `--tools` と `--disallowed-tools` を headless の `-p` に限って有効と書いている。この wrapper はプロンプトを `--prompt-file` で渡す。これが `-p` と同じ headless としてツール制限を有効にするかは、実 CLI では未確認である。
 
 継続に使うセッション ID は UUID だけを受け付ける。タイトルでの `--resume` と、引数なしの `--resume` / `--continue` は使わない。
 
@@ -71,7 +71,7 @@ bash scripts/install-for-antigravity.sh
 
 ## 実装委任
 
-Grok の headless はシェルを実行できるが、この helper はシェルを渡さない。テストは呼び出し元が実行する。helper は実行前後の Git 状態を比較し、HEAD、ブランチ、保護ファイル（`.git` の設定と refs、`.env`、鍵）の変化を失敗にする。作業ツリーの変更はロールバックしない。
+Grok の headless はシェルを実行できるが、この helper はシェルを渡さない。テストは呼び出し元が実行する。helper は実行前後の Git 状態を比較し、HEAD、ブランチ、保護ファイル（`.git` の設定、index、logs、hooks、refs、`.env`、鍵）の変化を失敗にする。`.git/objects` の全走査はしない。作業ツリーの変更はロールバックしない。
 
 ## テスト
 
