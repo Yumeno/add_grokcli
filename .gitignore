@@ -1,0 +1,17 @@
+# Local reference repositories
+.reference-*/
+
+# Runtime configuration and temporary context
+scripts/*.conf
+*.tmp
+*.log
+
+# Local AI-assistant settings
+.claude/settings.local.json
+.claude/settings*.local.json
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

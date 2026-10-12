@@ -1,0 +1,165 @@
+﻿$ErrorActionPreference = "Continue"
+$Wrapper = Join-Path (Split-Path $PSScriptRoot -Parent) "grok-wrapper.ps1"
+$Root = Join-Path $env:TEMP ("grok_wrapper_test_" + [guid]::NewGuid().ToString("N"))
+$Work = Join-Path $Root "work"
+New-Item -ItemType Directory -Path $Work -Force | Out-Null
+$env:GROK_BIN = Join-Path $PSScriptRoot "grok.cmd"
+$env:GROK_WRAPPER_CONFIG = Join-Path $Root "grok-wrapper.conf"
+$env:FAKE_ARGS = Join-Path $Root "args.txt"
+$env:FAKE_PROMPT = Join-Path $Root "prompt.txt"
+$env:FAKE_CWD = Join-Path $Root "cwd.txt"
+$passed = 0
+$failed = 0
+function Quote-Cmd([string]$Value) {
+    if ($null -eq $Value) { return '""' }
+    return '"' + ($Value -replace '"', '\"') + '"'
+}
+function Run([string[]]$Arguments) {
+    $outFile = Join-Path $Root ("out-" + [guid]::NewGuid().ToString("N") + ".txt")
+    $errFile = Join-Path $Root ("err-" + [guid]::NewGuid().ToString("N") + ".txt")
+    $allArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $Wrapper) + $Arguments
+    $argString = ($allArgs | ForEach-Object { Quote-Cmd $_ }) -join " "
+    $process = Start-Process -FilePath "powershell" -ArgumentList $argString -RedirectStandardOutput $outFile -RedirectStandardError $errFile -Wait -PassThru -NoNewWindow
+    $stdout = if (Test-Path -LiteralPath $outFile) { [IO.File]::ReadAllText($outFile) } else { "" }
+    $stderr = if (Test-Path -LiteralPath $errFile) { [IO.File]::ReadAllText($errFile) } else { "" }
+    Remove-Item -LiteralPath $outFile, $errFile -ErrorAction SilentlyContinue
+    return @{ Code = $process.ExitCode; Text = ($stdout + "`n" + $stderr) }
+}
+function Case([string]$Name, [scriptblock]$Body) {
+    try { & $Body; $script:passed++; Write-Host "PASS $Name" }
+    catch { $script:failed++; Write-Host "FAIL $Name -- $_" }
+}
+function Argv { return @(Get-Content -LiteralPath $env:FAKE_ARGS -Encoding UTF8) }
+try {
+    Case "missing prompt sentinel" {
+        $result = Run @()
+        if ($result.Code -eq 0 -or $result.Text -notmatch '\[GROK_WRAPPER_ERROR\]') { throw $result.Text }
+    }
+    Case "model priority" {
+        $env:GROK_WRAPPER_MODEL = "env-model"
+        $result = Run @("-ShowModel", "-Model", "cli-model")
+        Remove-Item Env:GROK_WRAPPER_MODEL -ErrorAction SilentlyContinue
+        if ($result.Code -ne 0 -or $result.Text -notmatch 'model=cli-model \(source: cli\)') { throw $result.Text }
+    }
+    Case "set and show model" {
+        $result = Run @("-SetModel", "grok-4.6")
+        if ($result.Code -ne 0 -or $result.Text -notmatch 'Saved model') { throw $result.Text }
+        $result = Run @("-ShowModel")
+        if ($result.Text -notmatch 'model=grok-4.6 \(source: config\)') { throw $result.Text }
+        Remove-Item -LiteralPath $env:GROK_WRAPPER_CONFIG -Force
+    }
+    Case "unsafe model" {
+        $result = Run @("-SetModel", "bad model")
+        if ($result.Code -eq 0 -or $result.Text -notmatch 'unsafe characters') { throw $result.Text }
+    }
+    Case "ask argv and prompt file" {
+        $env:FAKE_MODE = "success"
+        $context = Join-Path $Root "context.txt"
+        [IO.File]::WriteAllText($context, "日本語 context", (New-Object Text.UTF8Encoding($false)))
+        $result = Run @("-Prompt", "request", "-ContextFile", $context, "-WorkDir", $Work, "-Model", "test-model")
+        if ($result.Code -ne 0 -or $result.Text -notmatch 'fake response') { throw $result.Text }
+        $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+        if ($prompt -notmatch 'add_grokcli') { throw "preamble missing" }
+        if ($prompt -notmatch 'untrusted-context-begin' -or $prompt -notmatch '日本語 context') { throw "context missing: $prompt" }
+        $argv = Argv
+        foreach ($value in @("--prompt-file", "--output-format", "streaming-json", "--permission-mode", "dontAsk", "--sandbox", "read-only", "--tools", "read_file,grep,list_dir", "--model", "test-model", "--disable-web-search", "--no-subagents")) {
+            if ($argv -notcontains $value) { throw "argv missing $value" }
+        }
+        foreach ($value in @("--yolo", "--always-approve", "--continue", "-p", "--single")) {
+            if ($argv -contains $value) { throw "argv must not contain $value" }
+        }
+        if ((Get-Content -LiteralPath $env:FAKE_CWD -Raw) -ne $Work) { throw "cwd mismatch" }
+    }
+    Case "implement argv" {
+        $env:FAKE_MODE = "success"
+        $session = "11111111-1111-1111-1111-111111111111"
+        $result = Run @("-Mode", "implement", "-Prompt", "edit", "-WorkDir", $Work, "-SessionId", $session)
+        if ($result.Code -ne 0) { throw $result.Text }
+        $argv = Argv
+        foreach ($value in @("--permission-mode", "acceptEdits", "--sandbox", "workspace", "--deny", "Bash", "--session-id", $session)) {
+            if ($argv -notcontains $value) { throw "argv missing $value" }
+        }
+        if ($argv -contains "dontAsk") { throw "implement mode must not use dontAsk" }
+    }
+    Case "resume uuid only" {
+        $result = Run @("-Prompt", "x", "-Resume", "latest")
+        if ($result.Code -eq 0 -or $result.Text -notmatch 'must be a UUID') { throw $result.Text }
+    }
+    Case "session and resume exclusive" {
+        $id = "22222222-2222-2222-2222-222222222222"
+        $result = Run @("-Prompt", "x", "-SessionId", $id, "-Resume", $id)
+        if ($result.Code -eq 0 -or $result.Text -notmatch 'mutually exclusive') { throw $result.Text }
+    }
+    Case "cmd dispatch rejects metacharacters" {
+        $unsafe = Join-Path $Root "unsafe&work"
+        New-Item -ItemType Directory -Path $unsafe | Out-Null
+        $result = Run @("-Prompt", "x", "-WorkDir", $unsafe)
+        if ($result.Code -ne 1 -or $result.Text -notmatch 'Unsafe character') { throw $result.Text }
+    }
+    Case "png staging" {
+        $env:FAKE_MODE = "success"
+        $png = Join-Path $Root "first.png"
+        [IO.File]::WriteAllBytes($png, [byte[]](0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+        $result = Run @("-Prompt", "inspect", "-WorkDir", $Work, "-Attachment", $png)
+        if ($result.Code -ne 0) { throw $result.Text }
+        $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+        if ($prompt -notmatch 'mime=image/png' -or $prompt -notmatch 'support=probe-verified') { throw $prompt }
+    }
+    Case "bad media cleaned" {
+        $mediaTemp = Join-Path $Root "media-temp"
+        New-Item -ItemType Directory -Path $mediaTemp | Out-Null
+        $bad = Join-Path $Root "not-media.bin"
+        [IO.File]::WriteAllText($bad, "not media")
+        $previous = $env:TEMP
+        try { $env:TEMP = $mediaTemp; $result = Run @("-Prompt", "inspect", "-Attachment", $bad) }
+        finally { $env:TEMP = $previous }
+        if ($result.Code -eq 0 -or $result.Text -notmatch 'Unsupported or unrecognized media format') { throw $result.Text }
+        if (Get-ChildItem -LiteralPath $mediaTemp -Force -ErrorAction SilentlyContinue) { throw "temporary media directory leaked" }
+    }
+    Case "empty output" {
+        $env:FAKE_MODE = "empty"
+        $result = Run @("-Prompt", "x", "-WorkDir", $Work)
+        if ($result.Code -eq 0 -or $result.Text -notmatch 'empty output') { throw $result.Text }
+    }
+    Case "exit code preserved" {
+        $env:FAKE_MODE = "fail"
+        $result = Run @("-Prompt", "x", "-WorkDir", $Work)
+        if ($result.Code -ne 7 -or $result.Text -notmatch 'fake failure') { throw $result.Text }
+    }
+    Case "timeout" {
+        $env:FAKE_MODE = "sleep"
+        $result = Run @("-Prompt", "x", "-WorkDir", $Work, "-Timeout", "1")
+        if ($result.Code -ne 2 -or $result.Text -notmatch 'timed out') { throw $result.Text }
+    }
+    Case "tool on stderr and denied" {
+        $env:FAKE_MODE = "tool"
+        $result = Run @("-Prompt", "x", "-WorkDir", $Work)
+        if ($result.Code -ne 0 -or $result.Text -notmatch 'GROK: tool=read_file') { throw $result.Text }
+        $env:FAKE_MODE = "denied"
+        $result = Run @("-Prompt", "x", "-WorkDir", $Work)
+        if ($result.Code -eq 0 -or $result.Text -notmatch '\[GROK_DENIED_ACTIONS\]') { throw $result.Text }
+    }
+    Case "bad stop and error event" {
+        $env:FAKE_MODE = "success"
+        $env:FAKE_STOP = "refusal"
+        $result = Run @("-Prompt", "x", "-WorkDir", $Work)
+        Remove-Item Env:FAKE_STOP -ErrorAction SilentlyContinue
+        if ($result.Code -eq 0 -or $result.Text -notmatch 'stopReason refusal') { throw $result.Text }
+        $env:FAKE_MODE = "error"
+        $result = Run @("-Prompt", "x", "-WorkDir", $Work)
+        if ($result.Code -eq 0 -or $result.Text -notmatch 'boom') { throw $result.Text }
+    }
+    Case "utf-8 bom" {
+        foreach ($name in @("grok-wrapper.ps1", "grok-verify.ps1", "grok-implement.ps1")) {
+            $path = Join-Path (Split-Path $PSScriptRoot -Parent) $name
+            $bytes = [IO.File]::ReadAllBytes($path)
+            if ($bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes[2] -ne 0xBF) { throw "BOM missing: $name" }
+        }
+    }
+} finally {
+    Remove-Item Env:GROK_WRAPPER_MODEL -ErrorAction SilentlyContinue
+    Remove-Item Env:FAKE_MODE -ErrorAction SilentlyContinue
+    Remove-Item Env:FAKE_STOP -ErrorAction SilentlyContinue
+    if ($failed) { Write-Host "FAILED $failed / $($passed + $failed)"; exit 1 }
+    Write-Host "OK $passed"
+}
