@@ -12,7 +12,8 @@
     [string]$Mode = "ask",
     [string]$SessionId = "",
     [string]$Resume = "",
-    [int]$MaxTurns = 0
+    [int]$MaxTurns = 0,
+    [switch]$AllowMedia
 )
 
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
@@ -112,6 +113,7 @@ function Get-DictString($Obj, [string]$Key) {
 }
 
 if ($Mode -ne "ask" -and $Mode -ne "implement") { Fail 1 "-Mode must be ask or implement." }
+if ($AllowMedia -and $Mode -ne "implement") { Fail 1 "-AllowMedia is only valid with -Mode implement." }
 if ($SessionId -and $Resume) { Fail 1 "-SessionId and -Resume are mutually exclusive." }
 if ($SessionId -and $SessionId -notmatch $UuidRegex) { Fail 1 "-SessionId must be a UUID." }
 if ($Resume -and $Resume -notmatch $UuidRegex) { Fail 1 "-Resume must be a UUID. Title resume is rejected." }
@@ -158,6 +160,8 @@ Do not launch another grok process.
 "@
 if ($Mode -eq "ask") {
     $preamble += "`nUse only read-only tools. Do not modify files, run shell commands, browse the web, or generate images."
+} elseif ($AllowMedia) {
+    $preamble += "`nImage and video tools are available. Shell commands remain unavailable. Do not commit or push. If the request needs video editing or video extension, those tools are not available: say so and do not invent a tool."
 } else {
     $preamble += "`nShell commands are unavailable. Change files only with file tools. Do not commit, push, add dependencies, or generate images."
 }
@@ -218,8 +222,8 @@ if ($Mode -eq "ask") {
     $grokArgs += @(
         "--permission-mode", "acceptEdits",
         "--sandbox", "workspace",
-        "--tools", "read_file,grep,list_dir,search_replace",
-        "--disallowed-tools", "run_terminal_cmd,image_gen,image_edit,reference_to_video,image_to_video,web_search,web_fetch,Agent,task,todo_write",
+        "--tools", $(if ($AllowMedia) { "read_file,grep,list_dir,search_replace,image_gen,image_edit,image_to_video,reference_to_video" } else { "read_file,grep,list_dir,search_replace" }),
+        "--disallowed-tools", $(if ($AllowMedia) { "run_terminal_cmd,web_search,web_fetch,Agent,task,todo_write" } else { "run_terminal_cmd,image_gen,image_edit,reference_to_video,image_to_video,web_search,web_fetch,Agent,task,todo_write" }),
         "--deny", "Bash"
     )
 }

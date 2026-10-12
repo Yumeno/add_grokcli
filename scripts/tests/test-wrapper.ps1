@@ -83,8 +83,26 @@ try {
         for ($i = 0; $i -lt $argv.Count - 1; $i++) {
             if ($argv[$i] -eq "--disallowed-tools") { $deniedTools = $argv[$i + 1] }
         }
-        if ($deniedTools -notmatch 'task' -or $deniedTools -notmatch 'todo_write' -or $deniedTools -notmatch 'run_terminal_cmd') { throw "implement denylist incomplete: $deniedTools" }
+        if ($deniedTools -notmatch 'task' -or $deniedTools -notmatch 'todo_write' -or $deniedTools -notmatch 'run_terminal_cmd' -or $deniedTools -notmatch 'image_gen') { throw "implement denylist incomplete: $deniedTools" }
         if ($argv -contains "dontAsk") { throw "implement mode must not use dontAsk" }
+    }
+    Case "implement allow media" {
+        $env:FAKE_MODE = "success"
+        $result = Run @("-Mode", "implement", "-Prompt", "generate an image", "-WorkDir", $Work, "-AllowMedia")
+        if ($result.Code -ne 0) { throw $result.Text }
+        $argv = Argv
+        if ($argv -notcontains "read_file,grep,list_dir,search_replace,image_gen,image_edit,image_to_video,reference_to_video") { throw "media tools were not allowed: $($argv -join ' ')" }
+        $deniedTools = ""
+        for ($i = 0; $i -lt $argv.Count - 1; $i++) {
+            if ($argv[$i] -eq "--disallowed-tools") { $deniedTools = $argv[$i + 1] }
+        }
+        if ($deniedTools -match 'image_gen' -or $deniedTools -match 'reference_to_video') { throw "media tools still denied: $deniedTools" }
+        $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+        if ($prompt -match 'imagine-spec') { throw "prompt must not instruct the callee to read imagine-spec" }
+    }
+    Case "allow media rejected in ask" {
+        $result = Run @("-Mode", "ask", "-Prompt", "x", "-AllowMedia")
+        if ($result.Code -eq 0 -or $result.Text -notmatch 'AllowMedia is only valid') { throw $result.Text }
     }
     Case "resume uuid only" {
         $result = Run @("-Prompt", "x", "-Resume", "latest")

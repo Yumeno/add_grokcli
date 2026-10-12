@@ -61,7 +61,7 @@ bash scripts/install-for-antigravity.sh
 
 プロンプトは引数に展開しない。wrapper が UTF-8 の一時ファイルを作り、`grok --prompt-file` で渡す。headless は標準入力をプロンプトとして読まない。
 
-質問モードは `--permission-mode dontAsk`、`--sandbox read-only`、`--tools read_file,grep,list_dir`。実装モードは `--permission-mode acceptEdits`、`--sandbox workspace`、`--tools read_file,grep,list_dir,search_replace`、`--deny Bash`。どちらも `--yolo`、`--always-approve`、`--continue`、Web 検索、サブエージェント、シェル、画像生成、`task`、`todo_write` を渡さない。正常終了の `stopReason` は `EndTurn` と `end_turn` の両方を成功とする。`thought` イベントは回答に混ぜない。
+質問モードは `--permission-mode dontAsk`、`--sandbox read-only`、`--tools read_file,grep,list_dir`。実装モードは `--permission-mode acceptEdits`、`--sandbox workspace`、`--tools read_file,grep,list_dir,search_replace`、`--deny Bash`。どちらも `--yolo`、`--always-approve`、`--continue`、Web 検索、サブエージェント、シェル、`task`、`todo_write` を渡さない。コードだけの実装では画像生成と動画生成も渡さない。仕様が画像生成、画像編集、動画生成、動画編集を含むときだけ、実装モードは Imagine の4ツールを追加する。呼び出し元は、仕様を書く前にスキル同梱の `references/imagine.md` を読む。正本は `docs/references/imagine.md`。生成ファイルはセッションディレクトリに残るので、helper のあとで `grok-artifact` がリポジトリへ取り込む。語句が無いときは `-AllowMedia` / `--allow-media` を付ける。正常終了の `stopReason` は `EndTurn` と `end_turn` の両方を成功とする。`thought` イベントは回答に混ぜない。
 
 `--sandbox` のカーネル強制は Linux と macOS にある。Windows では適用できず、警告のあと制限なしで動く。この端末での実効境界はツールの allowlist と denylist である。Grok の README は `--tools` と `--disallowed-tools` を headless の `-p` に限って有効と書いている。この wrapper はプロンプトを `--prompt-file` で渡す。これが `-p` と同じ headless としてツール制限を有効にするかは、実 CLI では未確認である。
 

@@ -35,6 +35,7 @@ mode="ask"
 session_id=""
 resume_id=""
 max_turns="0"
+allow_media=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -52,11 +53,13 @@ while [[ $# -gt 0 ]]; do
         --session-id) session_id="${2:-}"; shift 2 ;;
         --resume) resume_id="${2:-}"; shift 2 ;;
         --max-turns) max_turns="${2:-}"; shift 2 ;;
+        --allow-media) allow_media=1; shift ;;
         *) fail 1 "Unknown argument: $1" ;;
     esac
 done
 
 [[ "$mode" == "ask" || "$mode" == "implement" ]] || fail 1 "--mode must be ask or implement."
+[[ "$allow_media" -eq 1 && "$mode" != "implement" ]] && fail 1 "--allow-media is only valid with --mode implement."
 [[ -n "$session_id" && -n "$resume_id" ]] && fail 1 "--session-id and --resume are mutually exclusive."
 [[ -n "$session_id" && ! "$session_id" =~ $uuid_re ]] && fail 1 "--session-id must be a UUID."
 [[ -n "$resume_id" && ! "$resume_id" =~ $uuid_re ]] && fail 1 "--resume must be a UUID. Title resume is rejected."
@@ -109,6 +112,8 @@ if [[ -n "$attachment" || -n "$attachment_list" ]]; then
 fi
 if [[ "$mode" == "ask" ]]; then
     mode_line="Use only read-only tools. Do not modify files, run shell commands, browse the web, or generate images."
+elif [[ "$allow_media" -eq 1 ]]; then
+    mode_line="Image and video tools are available. Shell commands remain unavailable. Do not commit or push. If the request needs video editing or video extension, those tools are not available: say so and do not invent a tool."
 else
     mode_line="Shell commands are unavailable. Change files only with file tools. Do not commit, push, add dependencies, or generate images."
 fi
@@ -143,7 +148,11 @@ args=(--prompt-file "$owned_prompt" --cwd "$work_dir" --output-format streaming-
 if [[ "$mode" == "ask" ]]; then
     args+=(--permission-mode dontAsk --sandbox read-only --tools read_file,grep,list_dir --disallowed-tools run_terminal_cmd,search_replace,image_gen,image_edit,reference_to_video,image_to_video,web_search,web_fetch,Agent,task,todo_write)
 else
-    args+=(--permission-mode acceptEdits --sandbox workspace --tools read_file,grep,list_dir,search_replace --disallowed-tools run_terminal_cmd,image_gen,image_edit,reference_to_video,image_to_video,web_search,web_fetch,Agent,task,todo_write --deny Bash)
+    if [[ "$allow_media" -eq 1 ]]; then
+        args+=(--permission-mode acceptEdits --sandbox workspace --tools read_file,grep,list_dir,search_replace,image_gen,image_edit,image_to_video,reference_to_video --disallowed-tools run_terminal_cmd,web_search,web_fetch,Agent,task,todo_write --deny Bash)
+    else
+        args+=(--permission-mode acceptEdits --sandbox workspace --tools read_file,grep,list_dir,search_replace --disallowed-tools run_terminal_cmd,image_gen,image_edit,reference_to_video,image_to_video,web_search,web_fetch,Agent,task,todo_write --deny Bash)
+    fi
 fi
 [[ -n "$model" ]] && args+=(--model "$model")
 [[ -n "$session_id" ]] && args+=(--session-id "$session_id")

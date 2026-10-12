@@ -7,13 +7,18 @@
     [int]$Timeout = 600,
     [string]$Session = "",
     [switch]$CloseSession,
-    [switch]$AdoptChanges
+    [switch]$AdoptChanges,
+    [switch]$AllowMedia
 )
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
 $OutputEncoding = [Console]::OutputEncoding
 $UuidRegex = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
 function Fail([int]$Code,[string]$Message) {
     Write-Output "[GROK_IMPLEMENT_ERROR] $Message"; [Console]::Error.WriteLine("Error: $Message"); exit $Code
+}
+function Test-ImagineRequest([string]$Text) {
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $false }
+    return [bool]($Text -match '(?i)(画像生成|画像編集|動画生成|動画編集|image_gen|image_edit|image_to_video|reference_to_video|\b(?:t2i|i2i|r2i|t2v|i2v|r2v)\b|grok imagine|imagine-spec|静止画|動画を(?:作|生成|編集)|generate (?:an? )?image|edit (?:the |an? )?image|generate (?:a )?video|edit (?:the |a )?video|image to video|text to image|text to video)')
 }
 if ($CloseSession -and -not $Session) { Fail 1 "-CloseSession requires -Session." }
 if ($CloseSession -and $SpecFile) { Fail 1 "-CloseSession cannot be combined with -SpecFile." }
@@ -237,6 +242,7 @@ try {
         if ($Attachment) { $procArgs += @("-Attachment",$Attachment) }
         if ($AttachmentList) { $procArgs += @("-AttachmentList",$AttachmentList) }
         if ($Model) { $procArgs += @("-Model",$Model) }
+        if ($AllowMedia -or (Test-ImagineRequest $spec)) { $procArgs += "-AllowMedia" }
         & powershell -NoProfile -ExecutionPolicy Bypass -File $wrapper @procArgs
         $code = $LASTEXITCODE
         & powershell -NoProfile -ExecutionPolicy Bypass -File $verify check -Repo $root -Snapshot $snapshot

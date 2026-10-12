@@ -55,12 +55,27 @@ try {
         $result = Run @("-SpecFile", $Spec, "-Repo", $Repo, "-Session", $inside)
         if ($result.Code -eq 0 -or $result.Text -notmatch 'outside the repository') { throw $result.Text }
     }
+    Case "media spec enables imagine" {
+        [IO.File]::WriteAllText($Spec, "ヒーロー画像を画像生成する", (New-Object Text.UTF8Encoding($false)))
+        $env:FAKE_PROMPT = Join-Path $Root "media-prompt.txt"
+        $result = Run @("-SpecFile", $Spec, "-Repo", $Repo)
+        [IO.File]::WriteAllText($Spec, "Add hello.txt", (New-Object Text.UTF8Encoding($false)))
+        if ($result.Code -ne 0) { throw $result.Text }
+        $argv = Get-Content -LiteralPath $env:FAKE_ARGS -Encoding UTF8
+        if ($argv -notcontains "read_file,grep,list_dir,search_replace,image_gen,image_edit,image_to_video,reference_to_video") { throw "media tools were not allowed" }
+        $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+        if ($prompt -match 'imagine-spec') { throw "prompt must not instruct the callee to read imagine-spec" }
+        Remove-Item Env:FAKE_PROMPT -ErrorAction SilentlyContinue
+    }
     Case "delegate and continue" {
         $env:FAKE_WRITE_FILE = Join-Path $Repo "hello.txt"
         $result = Run @("-SpecFile", $Spec, "-Repo", $Repo, "-Session", $Session)
         if ($result.Code -ne 0 -or $result.Text -notmatch '\[GROK_SESSION\] round=1') { throw $result.Text }
         $argv = Get-Content -LiteralPath $env:FAKE_ARGS -Encoding UTF8
         if ($argv -notcontains "--session-id" -or $argv -contains "--resume") { throw "first call must create a session id" }
+        $denied = ""
+        for ($i = 0; $i -lt $argv.Count - 1; $i++) { if ($argv[$i] -eq "--disallowed-tools") { $denied = $argv[$i + 1] } }
+        if ($denied -notmatch 'image_gen') { throw "code spec must keep image tools denied" }
         $result = Run @("-SpecFile", $Spec, "-Repo", $Repo, "-Session", $Session)
         if ($result.Code -ne 0 -or $result.Text -notmatch '\[GROK_SESSION\] round=2') { throw $result.Text }
         $argv = Get-Content -LiteralPath $env:FAKE_ARGS -Encoding UTF8
