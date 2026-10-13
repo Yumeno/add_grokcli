@@ -22,7 +22,7 @@ Claude Code、Codex、Antigravity CLI から Grok CLI (`grok`) へ質問、レ�
 
 - Grok CLI (`grok`) がインストールされ、認証済みであること
 - Windows PowerShell 5.1+、または bash と python3
-- 実装委任では対象が Git リポジトリで、開始時点の worktree が clean であること
+- 実装委任では対象が現在の作業ディレクトリの Git リポジトリ（ユーザーが作業中のプロジェクト）で、開始時点の worktree が clean であること。委任のためにリポジトリを新規作成しない
 
 ## 構成
 
