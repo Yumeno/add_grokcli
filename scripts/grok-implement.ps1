@@ -8,7 +8,8 @@
     [string]$Session = "",
     [switch]$CloseSession,
     [switch]$AdoptChanges,
-    [switch]$AllowMedia
+    [switch]$AllowMedia,
+    [switch]$AllowMcp
 )
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
 $OutputEncoding = [Console]::OutputEncoding
@@ -18,7 +19,8 @@ function Fail([int]$Code,[string]$Message) {
 }
 function Test-ImagineRequest([string]$Text) {
     if ([string]::IsNullOrWhiteSpace($Text)) { return $false }
-    return [bool]($Text -match '(?i)(画像生成|画像編集|動画生成|動画編集|image_gen|image_edit|image_to_video|reference_to_video|\b(?:t2i|i2i|r2i|t2v|i2v|r2v)\b|grok imagine|imagine-spec|静止画|動画を(?:作|生成|編集)|generate (?:an? )?image|edit (?:the |an? )?image|generate (?:a )?video|edit (?:the |a )?video|image to video|text to image|text to video)')
+    # Only a whole operation line (anchored at both ends) unlocks Imagine tools; words in the body do not.
+    return [bool]($Text -match '(?m)^[ \t　]*操作[ \t　]*[:：][ \t　]*(画像生成|画像編集|動画生成|動画編集)[ \t　]*\r?$')
 }
 if ($CloseSession -and -not $Session) { Fail 1 "-CloseSession requires -Session." }
 if ($CloseSession -and $SpecFile) { Fail 1 "-CloseSession cannot be combined with -SpecFile." }
@@ -243,6 +245,7 @@ try {
         if ($AttachmentList) { $procArgs += @("-AttachmentList",$AttachmentList) }
         if ($Model) { $procArgs += @("-Model",$Model) }
         if ($AllowMedia -or (Test-ImagineRequest $spec)) { $procArgs += "-AllowMedia" }
+        if ($AllowMcp) { $procArgs += "-AllowMcp" }
         & powershell -NoProfile -ExecutionPolicy Bypass -File $wrapper @procArgs
         $code = $LASTEXITCODE
         & powershell -NoProfile -ExecutionPolicy Bypass -File $verify check -Repo $root -Snapshot $snapshot

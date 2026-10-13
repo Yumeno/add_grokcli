@@ -8,6 +8,7 @@ $env:GROK_WRAPPER_CONFIG = Join-Path $Root "grok-wrapper.conf"
 $env:FAKE_ARGS = Join-Path $Root "args.txt"
 $env:FAKE_PROMPT = Join-Path $Root "prompt.txt"
 $env:FAKE_CWD = Join-Path $Root "cwd.txt"
+$env:FAKE_ENV = Join-Path $Root "env.txt"
 $passed = 0
 $failed = 0
 function Quote-Cmd([string]$Value) {
@@ -99,6 +100,76 @@ try {
         if ($deniedTools -match 'image_gen' -or $deniedTools -match 'reference_to_video') { throw "media tools still denied: $deniedTools" }
         $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
         if ($prompt -match 'imagine-spec') { throw "prompt must not instruct the callee to read imagine-spec" }
+    }
+    Case "mcp meta tools denied by default" {
+        $env:FAKE_MODE = "success"
+        foreach ($mode in @("ask", "implement")) {
+            $result = Run @("-Mode", $mode, "-Prompt", "x", "-WorkDir", $Work)
+            if ($result.Code -ne 0) { throw $result.Text }
+            $argv = Argv
+            $denied = ""
+            for ($i = 0; $i -lt $argv.Count - 1; $i++) { if ($argv[$i] -eq "--disallowed-tools") { $denied = $argv[$i + 1] } }
+            if ($denied -notmatch '(^|,)search_tool(,|$)' -or $denied -notmatch '(^|,)use_tool(,|$)') { throw "$mode must deny MCP meta tools: $denied" }
+            $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+            if ($prompt -match 'MCP tools are available') { throw "$mode preamble must not advertise MCP" }
+        }
+    }
+    Case "allow mcp lifts the meta tool denial" {
+        $env:FAKE_MODE = "success"
+        foreach ($mode in @("ask", "implement")) {
+            $result = Run @("-Mode", $mode, "-Prompt", "x", "-WorkDir", $Work, "-AllowMcp")
+            if ($result.Code -ne 0) { throw $result.Text }
+            $argv = Argv
+            $denied = ""
+            for ($i = 0; $i -lt $argv.Count - 1; $i++) { if ($argv[$i] -eq "--disallowed-tools") { $denied = $argv[$i + 1] } }
+            if ($denied -match 'search_tool' -or $denied -match 'use_tool') { throw "$mode still denies MCP meta tools: $denied" }
+            if ($denied -notmatch 'run_terminal_cmd') { throw "$mode lost the rest of the denylist: $denied" }
+            $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+            if ($prompt -notmatch 'MCP tools are available via search_tool/use_tool') { throw "$mode preamble lacks the MCP sentence" }
+        }
+    }
+    Case "host compat scans disabled for the child only" {
+        $env:FAKE_MODE = "success"
+        $env:GROK_CLAUDE_HOOKS_ENABLED = "1"
+        try { $result = Run @("-Prompt", "x", "-WorkDir", $Work) } finally { Remove-Item Env:GROK_CLAUDE_HOOKS_ENABLED -ErrorAction SilentlyContinue }
+        if ($result.Code -ne 0) { throw $result.Text }
+        $lines = @(Get-Content -LiteralPath $env:FAKE_ENV -Encoding UTF8)
+        foreach ($host_ in @("CLAUDE", "CURSOR")) {
+            foreach ($kind in @("AGENTS", "HOOKS", "MCPS", "RULES", "SKILLS")) {
+                $expected = "GROK_${host_}_${kind}_ENABLED=0"
+                if ($lines -notcontains $expected) { throw "missing $expected in: $($lines -join ' ')" }
+            }
+        }
+        if (@($lines | Where-Object { $_ -match '^GROK_(CLAUDE|CURSOR)_.*_ENABLED=' }).Count -ne 10) { throw "unexpected compat variables: $($lines -join ' ')" }
+        if (@($lines | Where-Object { $_ -match '^GROK_CODEX' }).Count) { throw "no Codex variable exists to set" }
+    }
+    Case "read and edit deny rules" {
+        $env:FAKE_MODE = "success"
+        $readRules = @('Read(**/.ssh/**)', 'Read(**/.aws/**)', 'Read(**/.gnupg/**)', 'Read(**/.grok/**)', 'Read(**/.claude/**)', 'Read(**/.codex/**)', 'Read(**/.cursor/**)', 'Read(**/.gemini/**)', 'Read(**/.git/**)', 'Read(**/.env)', 'Read(**/.env.*)', 'Read(**/*.pem)', 'Read(**/*.key)', 'Read(**/*.p12)', 'Read(**/*.pfx)', 'Read(**/id_rsa*)', 'Read(**/id_ed25519*)')
+        $editRules = @('Edit(**/.git/**)', 'Edit(**/.gitmodules)', 'Edit(**/.env)', 'Edit(**/.env.*)', 'Edit(**/.claude/settings*.json)', 'Edit(**/.mcp.json)', 'Edit(**/.cursor/hooks.json)', 'Edit(**/.cursor/mcp.json)', 'Edit(**/.grok/**)', 'Edit(**/.codex/config.toml)', 'Edit(**/.gemini/settings.json)', 'Edit(**/.github/workflows/**)', 'Edit(**/.vscode/tasks.json)', 'Edit(**/.vscode/launch.json)', 'Edit(**/*.pem)', 'Edit(**/*.key)', 'Edit(**/*.p12)', 'Edit(**/*.pfx)')
+        $result = Run @("-Mode", "ask", "-Prompt", "x", "-WorkDir", $Work)
+        if ($result.Code -ne 0) { throw $result.Text }
+        $argv = Argv
+        foreach ($rule in $readRules) { if ($argv -notcontains $rule) { throw "ask missing $rule" } }
+        foreach ($rule in $editRules) { if ($argv -contains $rule) { throw "ask must not carry Edit rule $rule" } }
+        $result = Run @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $Work)
+        if ($result.Code -ne 0) { throw $result.Text }
+        $argv = Argv
+        foreach ($rule in ($readRules + $editRules)) { if ($argv -notcontains $rule) { throw "implement missing $rule" } }
+        if ($argv -notcontains "Bash") { throw "--deny Bash lost" }
+        $denyCount = @($argv | Where-Object { $_ -eq "--deny" }).Count
+        if ($denyCount -ne (1 + $readRules.Count + $editRules.Count)) { throw "unexpected --deny count: $denyCount" }
+    }
+    Case "parenthesized workdir through cmd dispatch" {
+        $env:FAKE_MODE = "success"
+        $paren = Join-Path $Root "dir(x)"
+        New-Item -ItemType Directory -Path $paren -Force | Out-Null
+        $result = Run @("-Mode", "ask", "-Prompt", "x", "-WorkDir", $paren)
+        if ($result.Code -ne 0) { throw $result.Text }
+        if ((Get-Content -LiteralPath $env:FAKE_CWD -Raw) -ne $paren) { throw "cwd mismatch: $(Get-Content -LiteralPath $env:FAKE_CWD -Raw)" }
+        $argv = Argv
+        if ($argv -notcontains 'Read(**/.git/**)') { throw "deny rule was mangled: $($argv -join ' | ')" }
+        if ($argv -notcontains $paren) { throw "--cwd value was mangled" }
     }
     Case "allow media rejected in ask" {
         $result = Run @("-Mode", "ask", "-Prompt", "x", "-AllowMedia")

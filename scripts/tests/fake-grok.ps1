@@ -3,6 +3,10 @@
 $OutputEncoding = [Console]::OutputEncoding
 if ($env:FAKE_ARGS) { [IO.File]::WriteAllLines($env:FAKE_ARGS, @($Arguments), (New-Object Text.UTF8Encoding($false))) }
 if ($env:FAKE_CWD) { [IO.File]::WriteAllText($env:FAKE_CWD, (Get-Location).Path, (New-Object Text.UTF8Encoding($false))) }
+if ($env:FAKE_ENV) {
+    $lines = @(Get-ChildItem Env: | Where-Object { $_.Name -like "GROK_*" } | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" })
+    [IO.File]::WriteAllLines($env:FAKE_ENV, $lines, (New-Object Text.UTF8Encoding($false)))
+}
 $promptPath = ""
 for ($i = 0; $i -lt $Arguments.Count - 1; $i++) {
     if ($Arguments[$i] -eq "--prompt-file") { $promptPath = $Arguments[$i + 1] }

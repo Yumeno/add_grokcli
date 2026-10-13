@@ -4,7 +4,7 @@ Claude Code、Codex、Antigravity CLI から Grok CLI (`grok`) へ質問、レ�
 
 > Agent Skills to delegate questions, code reviews, and implementation tasks to Grok CLI from Claude Code, Codex CLI, or Antigravity CLI. Documentation is in Japanese.
 
-これは開発着手時点の実装です。実通信の E2E はまだ行っていません。自動テストは Grok を起動せず、偽の `grok` で wrapper の引数と出力契約を確認します。
+これは開発初期の実装です。実通信の E2E は、2026-10-13 07:35 に一時リポジトリで implement モード + 画像生成（`-AllowMedia` 相当）を1回走らせただけです。ask モードとコードのみの implement は実 Grok では未実施です。自動テストは Grok を起動せず、偽の `grok` で wrapper の引数と出力契約を確認します。
 
 ## 提供するスキル
 
@@ -61,9 +61,19 @@ bash scripts/install-for-antigravity.sh
 
 プロンプトは引数に展開しない。wrapper が UTF-8 の一時ファイルを作り、`grok --prompt-file` で渡す。headless は標準入力をプロンプトとして読まない。
 
-質問モードは `--permission-mode dontAsk`、`--sandbox read-only`、`--tools read_file,grep,list_dir`。実装モードは `--permission-mode acceptEdits`、`--sandbox workspace`、`--tools read_file,grep,list_dir,search_replace`、`--deny Bash`。どちらも `--yolo`、`--always-approve`、`--continue`、Web 検索、サブエージェント、シェル、`task`、`todo_write` を渡さない。コードだけの実装では画像生成と動画生成も渡さない。仕様が画像生成、画像編集、動画生成、動画編集を含むときだけ、実装モードは Imagine の4ツールを追加する。呼び出し元は、仕様を書く前にスキル同梱の `references/imagine.md` を読む。正本は `docs/references/imagine.md`。生成ファイルはセッションディレクトリに残るので、helper のあとで `grok-artifact` がリポジトリへ取り込む。語句が無いときは `-AllowMedia` / `--allow-media` を付ける。正常終了の `stopReason` は `EndTurn` と `end_turn` の両方を成功とする。`thought` イベントは回答に混ぜない。
+質問モードは `--permission-mode dontAsk`、`--sandbox read-only`、`--tools read_file,grep,list_dir`。実装モードは `--permission-mode acceptEdits`、`--sandbox workspace`、`--tools read_file,grep,list_dir,search_replace`、`--deny Bash`。どちらも `--yolo`、`--always-approve`、`--continue`、Web 検索、サブエージェント、シェル、`task`、`todo_write` を渡さない。コードだけの実装では画像生成と動画生成も渡さない。仕様に操作行があるときだけ、実装モードは Imagine の4ツールを追加する。呼び出し元は、仕様を書く前にスキル同梱の `references/imagine.md` を読む。正本は `docs/references/imagine.md`。生成ファイルはセッションディレクトリに残るので、helper のあとで `grok-artifact` がリポジトリへ取り込む。Imagine の解禁は、仕様の行頭の `操作: 画像生成`（`画像編集`、`動画生成`、`動画編集` も可）の形式の行だけで判定する。本文の語句では解禁しない。`-AllowMedia` / `--allow-media` は Imagine ツールを付けるだけの強制スイッチである。委任先は操作行が無い依頼では生成しない（safety 第12項）ので、通常は使わず、操作行を書く。テストや helper 側の判定を迂回したいときの手段として残す。正常終了の `stopReason` の実値は `end_turn` で、旧例の `EndTurn` も成功として受け付ける。`thought` イベントは回答に混ぜない。
 
-`--sandbox` のカーネル強制は Linux と macOS にある。Windows では適用できず、警告のあと制限なしで動く。この端末での実効境界はツールの allowlist と denylist である。Grok の README は `--tools` と `--disallowed-tools` を headless の `-p` に限って有効と書いている。この wrapper はプロンプトを `--prompt-file` で渡す。これが `-p` と同じ headless としてツール制限を有効にするかは、実 CLI では未確認である。
+`--sandbox` のカーネル強制は Linux と macOS にある。Windows では適用できず、警告のあと制限なしで動く。この端末での実効境界はツールの allowlist と denylist である。Grok の README は `--tools` と `--disallowed-tools` を headless の `-p` に限って有効と書いている。この wrapper はプロンプトを `--prompt-file` で渡す。`--prompt-file` が headless を起動しツール制限が有効になることは、headless guide に明記があり、実セッションのツール一覧でも確認した。
+
+MCP のメタツール `search_tool` と `use_tool` は、`--tools` の allowlist を使っても deny しない限り残る。両モードで `--disallowed-tools` に入れて既定で遮断する。ユーザーが MCP の利用を明示したときだけ `-AllowMcp` / `--allow-mcp` で外す。
+
+`--deny` のルールで、秘密情報と設定ファイルを読ませず、実装モードでは書かせない。読み取りは `.ssh`、`.aws`、`.gnupg`、`.grok`、`.claude`、`.codex`、`.cursor`、`.gemini`、`.git`、`.env*`、鍵・証明書（`*.pem`、`*.key`、`*.p12`、`*.pfx`、`id_rsa*`、`id_ed25519*`）を拒否する。実装モードはさらに `.git`、`.env*`、`.claude/settings*.json`、`.grok`、`.github/workflows`、`*.pem`、`*.key` への編集を拒否する。`Read` の deny は grep にも効き、deny は allow より優先される。
+
+wrapper は Grok の Claude / Cursor 互換の走査（CLAUDE.md、hooks、MCP 設定、rules、skills）を、子プロセスの環境変数 `GROK_CLAUDE_*_ENABLED` と `GROK_CURSOR_*_ENABLED`（各 AGENTS、HOOKS、MCPS、RULES、SKILLS の計10個）を `0` にして無効にする。wrapper 自身の環境は変えない。Codex 互換の走査（`.agents/`、`compat.codex.*`）には無効化手段が無いので、preamble で起動を禁止する。対象リポジトリの `.grok/hooks/` は、folder trust を与えていれば Grok 側で実行され得る。
+
+保証範囲に注意する。`GROK_CLAUDE_*` / `GROK_CURSOR_*` の環境変数は、Claude / Cursor 互換の走査だけを止める。次は wrapper では無効化できない: global の hooks（`~/.grok/hooks/*.json`、`~/.grok/config.toml`）、`managed_config.toml` と `requirements.toml` による組織配布・強制の hooks、インストール済み plugin の hooks、folder trust を与えたリポジトリの `.grok/hooks/*.json`。これらはユーザーまたは組織が設定する自動化であり、委任先が書き換える経路は Tier 1（`.grok/hooks/**`、`.grok/config.toml`）で失敗にする。実装委任の前に `grok inspect` で、これらを含む読み込まれる hooks と設定を確認する。
+
+`.cmd` / `.bat` 経由の起動（cmd.exe 経路）は、テスト用の偽 `grok.cmd` にしか使わない。実 Grok は `grok.exe` である。この経路でも `()` を含む引数は二重引用符で囲んで渡す。
 
 継続に使うセッション ID は UUID だけを受け付ける。タイトルでの `--resume` と、引数なしの `--resume` / `--continue` は使わない。
 
@@ -71,7 +81,7 @@ bash scripts/install-for-antigravity.sh
 
 ## 実装委任
 
-Grok の headless はシェルを実行できるが、この helper はシェルを渡さない。テストは呼び出し元が実行する。helper は実行前後の Git 状態を比較し、HEAD、ブランチ、保護ファイル（`.git` の設定、index、logs、hooks、refs、`.env`、鍵）の変化を失敗にする。`.git/objects` の全走査はしない。作業ツリーの変更はロールバックしない。
+Grok の headless はシェルを実行できるが、この helper はシェルを渡さない。テストは呼び出し元が実行する。helper は実行前後の Git 状態を比較し、HEAD、ブランチ、保護ファイル（`.git` の設定、index、logs、hooks、refs、`.env`、鍵、およびホスト設定の `.claude/settings*.json`、`.mcp.json`、`.cursor/hooks.json`、`.cursor/mcp.json`、`.grok/config.toml`、`.grok/sandbox.toml`、`.grok/hooks/**`、`.codex/config.toml`、`.gemini/settings.json`、`.github/workflows/**`、`.vscode/tasks.json`、`.vscode/launch.json`）の変化を失敗にする（wrapper の実装モードの `Edit` deny はこの Tier 1 を包含する、より広い予防境界である。たとえば `Edit(**/.grok/**)` は `.grok/` 配下全体を拒否するが、検収で失敗にするのは上記の3経路だけで、残りは警告になる。`grok-wrapper` と `grok-verify` のコメントが相互に参照する）。それ以外（`.gitignore` 済みを含む）の `.claude/**`、`.grok/**`、`.agents/**`、`.codex/**`、`.cursor/**`、`.gemini/**`、`.github/**`、`.vscode/**` と、`AGENTS.md`、`CLAUDE.md`、`CLAUDE.local.md`、`GEMINI.md`、`.cursorrules`（任意の深さ）の追加・削除・変更は、スナップショットとの比較で `[GROK_VERIFY_WARNING] host config change: <path>` の警告にする（終了コードは変えない。呼び出し元が内容を読む）。`.git/objects` の全走査はしない。作業ツリーの変更はロールバックしない。リポジトリ全体を再帰走査するが、依存・ビルド成果物の既知ディレクトリ（`node_modules`、`.venv`、`venv`、`__pycache__`、`.mypy_cache`、`.pytest_cache`、`.tox`、`.cache`、`.gradle`、`.next`、`.nuxt`、`dist`、`build`、`target`。名前の完全一致、任意の深さ）の配下は走査しない（そこに置かれた `.env` や鍵は検出しない）。`.idea` と `.vscode` は走査する。
 
 ## テスト
 
@@ -85,7 +95,6 @@ bash 版の wrapper は media 添付を受け付けない。添付があると�
 
 ## まだやらないこと
 
-- 認証を伴う E2E
-- 画像生成物の取り込み
+- ask モードとコードのみの implement の実通信 E2E
 - bash 版の media staging
 - Grok の対話 TUI への相乗り

@@ -10,6 +10,7 @@ session=""
 close_session=0
 adopt=0
 allow_media=0
+allow_mcp=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --spec-file) spec_file="${2:-}"; shift 2 ;;
@@ -20,6 +21,7 @@ while [[ $# -gt 0 ]]; do
         --close-session) close_session=1; shift ;;
         --adopt-changes) adopt=1; shift ;;
         --allow-media) allow_media=1; shift ;;
+        --allow-mcp) allow_mcp=1; shift ;;
         *) printf '[GROK_IMPLEMENT_ERROR] Unknown argument: %s\n' "$1"; exit 1 ;;
     esac
 done
@@ -33,19 +35,15 @@ fail() { printf '[GROK_IMPLEMENT_ERROR] %s\n' "$1"; printf 'Error: %s\n' "$1" >&
 root="$(git -C "$repo" -c core.excludesFile= rev-parse --show-toplevel)" || fail "Target is not a Git working tree"
 root="$(cd "$root" && pwd -P)"
 command -v python3 >/dev/null 2>&1 || fail "python3 is required"
-exec python3 - "$here" "$root" "$spec_file" "$model" "$timeout" "$session" "$close_session" "$adopt" "$allow_media" <<'PY'
+exec python3 - "$here" "$root" "$spec_file" "$model" "$timeout" "$session" "$close_session" "$adopt" "$allow_media" "$allow_mcp" <<'PY'
 import json, os, re, subprocess, sys, tempfile, uuid
-here, root, spec_file, model, timeout, session, close_session, adopt, allow_media = sys.argv[1:]
+here, root, spec_file, model, timeout, session, close_session, adopt, allow_media, allow_mcp = sys.argv[1:]
 close_session = close_session == "1"
 adopt = adopt == "1"
 allow_media = allow_media == "1"
-media_re = re.compile(
-    r"(画像生成|画像編集|動画生成|動画編集|image_gen|image_edit|image_to_video|reference_to_video|"
-    r"\b(?:t2i|i2i|r2i|t2v|i2v|r2v)\b|grok imagine|imagine-spec|静止画|動画を(?:作|生成|編集)|"
-    r"generate (?:an? )?image|edit (?:the |an? )?image|generate (?:a )?video|edit (?:the |a )?video|"
-    r"image to video|text to image|text to video)",
-    re.IGNORECASE,
-)
+allow_mcp = allow_mcp == "1"
+# Only a whole operation line (anchored at both ends) unlocks Imagine tools; words in the body do not.
+media_re = re.compile(r"^[ \t　]*操作[ \t　]*[:：][ \t　]*(画像生成|画像編集|動画生成|動画編集)[ \t　]*\r?$", re.MULTILINE)
 def fail(message, code=1):
     print(f"[GROK_IMPLEMENT_ERROR] {message}")
     print(f"Error: {message}", file=sys.stderr)
@@ -134,6 +132,8 @@ if model:
     cmd += ["--model", model]
 if allow_media or media_re.search(spec):
     cmd += ["--allow-media"]
+if allow_mcp:
+    cmd += ["--allow-mcp"]
 wrapper = subprocess.run(cmd)
 verify = subprocess.run(["bash", os.path.join(here, "grok-verify.sh"), "check", "--repo", root, "--snapshot", snapshot])
 if session:

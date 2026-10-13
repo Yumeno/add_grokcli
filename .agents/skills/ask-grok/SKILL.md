@@ -27,3 +27,5 @@ bash "<解決したscripts>/grok-wrapper.sh" --prompt "質問"
 6. 成功時は回答を「Grok CLIの回答」として引用し、必要なら自身の見解との差分を短く補足する。
 
 wrapperは質問モードで `--permission-mode dontAsk`、`--sandbox read-only`、読み取り系ツールだけを渡す。`--yolo` や `--permission-mode bypassPermissions` は渡さない。モデルをユーザーが指定した場合だけ `-Model` / `--model` を追加する。モデル名を推測しない。
+
+MCP のメタツール（`search_tool`、`use_tool`）は既定で遮断される。ユーザーが MCP の利用を明示したときだけ `-AllowMcp` / `--allow-mcp` を付ける。既定では渡さない。

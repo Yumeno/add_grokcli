@@ -36,21 +36,51 @@ function Protected([string]$Path) {
         $p -ieq ".git/info/exclude" -or $p -ieq ".git/index" -or $p -ilike ".git/hooks/*" -or
         $p -ilike ".git/refs/*" -or $p -ilike ".git/logs/*" -or
         $p -ieq ".gitmodules" -or $name -ieq ".env" -or
-        $name -ilike ".env.*" -or $name -imatch '\.(pem|key|p12|pfx)$')
+        $name -ilike ".env.*" -or $name -imatch '\.(pem|key|p12|pfx)$' -or
+        # Tier 1: host/agent configuration that can execute code or widen permissions.
+        # Keep in step with the Edit deny rules in grok-wrapper.ps1 / .sh and the README.
+        $p -imatch '^\.claude/settings[^/]*\.json$' -or $p -ieq ".mcp.json" -or
+        $p -ieq ".cursor/hooks.json" -or $p -ieq ".cursor/mcp.json" -or
+        $p -ieq ".grok/config.toml" -or $p -ieq ".grok/sandbox.toml" -or $p -ilike ".grok/hooks/*" -or
+        $p -ieq ".codex/config.toml" -or $p -ieq ".gemini/settings.json" -or
+        $p -ilike ".github/workflows/*" -or $p -ieq ".vscode/tasks.json" -or $p -ieq ".vscode/launch.json")
+}
+# Tier 2: other host config directories and agent instruction files. Reported as warnings, not failures.
+function HostConfigPath([string]$Path) {
+    $p = $Path.Replace("\","/"); $name = [IO.Path]::GetFileName($p)
+    if (Protected $p) { return $false }
+    if ($p -imatch '^(\.claude|\.grok|\.agents|\.codex|\.cursor|\.gemini|\.github|\.vscode)/') { return $true }
+    return ($name -ieq "AGENTS.md" -or $name -ieq "CLAUDE.md" -or $name -ieq "CLAUDE.local.md" -or
+        $name -ieq "GEMINI.md" -or $name -ieq ".cursorrules")
 }
 function FileState([string]$Path) {
     $item = Get-Item -LiteralPath $Path -Force
-    $kind = if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { "reparse" } else { "file" }
-    return [ordered]@{ kind=$kind; target=[string]$item.Target; sha256=(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        # Compare kind and target only; never hash the content behind a link.
+        return [ordered]@{ kind="reparse"; target=[string]$item.Target; sha256="" }
+    }
+    return [ordered]@{ kind="file"; target=""; sha256=(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+}
+# Dependency and build-output directories are not scanned (a .env or key placed under them is not detected).
+# Keep this list identical to SKIP_DIRS in grok-verify.sh. .idea and .vscode are deliberately not skipped.
+$SkipDirs = @("node_modules",".venv","venv","__pycache__",".mypy_cache",".pytest_cache",".tox",".cache",".gradle",".next",".nuxt","dist","build","target")
+function Get-ScanFiles([string]$Dir, [bool]$IsRoot) {
+    foreach ($child in Get-ChildItem -LiteralPath $Dir -Force) {
+        if ($child.PSIsContainer) {
+            if ($IsRoot -and $child.Name -eq ".git") { continue }
+            if ($script:SkipDirs -contains $child.Name) { continue }
+            if (($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+            Get-ScanFiles $child.FullName $false
+        } else { $child }
+    }
 }
 function ProtectedState {
     $state = [ordered]@{}
-    $rootItems = Get-ChildItem -LiteralPath $script:Root -Force
-    foreach ($item in @($rootItems | Where-Object { -not $_.PSIsContainer -and $_.Name -ne ".git" }) +
-        @($rootItems | Where-Object { $_.PSIsContainer -and $_.Name -ne ".git" } | ForEach-Object {
-            Get-ChildItem -LiteralPath $_.FullName -Recurse -Force -File
-        })) {
-        $rel = Relative $item.FullName; if (Protected $rel) { $state[$rel] = FileState $item.FullName }
+    $hostState = [ordered]@{}
+    foreach ($item in @(Get-ScanFiles $script:Root $true)) {
+        $rel = Relative $item.FullName
+        if (Protected $rel) { $state[$rel] = FileState $item.FullName }
+        elseif (HostConfigPath $rel) { $hostState[$rel] = FileState $item.FullName }
     }
     $gitDir = Invoke-Git @("rev-parse","--absolute-git-dir")
     foreach ($entry in @(@("config",".git/config"),@("HEAD",".git/HEAD"),@("packed-refs",".git/packed-refs"),@("info/exclude",".git/info/exclude"),@("index",".git/index"))) {
@@ -78,13 +108,14 @@ function ProtectedState {
             $state[".git/logs/$rel"] = FileState $item.FullName
         }
     }
-    return $state
+    return [ordered]@{ protected=$state; hostconfig=$hostState }
 }
 function State {
-    return [ordered]@{ version=1; implementation="powershell"; repo=$script:Root;
+    $scan = ProtectedState
+    return [ordered]@{ version=2; implementation="powershell"; repo=$script:Root;
         head=Invoke-Git @("rev-parse","HEAD"); branch=Invoke-Git @("symbolic-ref","--quiet","--short","HEAD") -MayFail;
         status=Invoke-Git @("-c","core.quotepath=true","status","--porcelain=v1","--untracked-files=all");
-        protected=ProtectedState }
+        protected=$scan.protected; hostconfig=$scan.hostconfig }
 }
 function Same($A,$B) { return (($A | ConvertTo-Json -Depth 8 -Compress) -ceq ($B | ConvertTo-Json -Depth 8 -Compress)) }
 try {
@@ -103,12 +134,20 @@ try {
     }
     if (-not (Test-Path -LiteralPath $snap -PathType Leaf)) { Fail "Snapshot not found" }
     $before = Get-Content -LiteralPath $snap -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($before.version -ne 1 -or $before.implementation -cne "powershell" -or $before.repo -ine $script:Root) { Fail "Snapshot mismatch" }
+    if ($before.version -eq 1) { Fail "Snapshot version 1 is from an older helper. Close the session and start a new delegation." 2 }
+    if ($before.version -ne 2 -or $before.implementation -cne "powershell" -or $before.repo -ine $script:Root) { Fail "Snapshot mismatch" }
     $after = State; $violations = New-Object Collections.Generic.List[string]
     if ($before.head -cne $after.head) { $violations.Add("HEAD changed") }
     if ($before.branch -cne $after.branch) { $violations.Add("branch changed") }
     Write-Output "### git status --porcelain=v1 --untracked-files=all"; Write-Output $after.status
     Write-Output "### git diff HEAD --stat"; Write-Output (Invoke-Git @("diff","HEAD","--stat"))
+    $oldHost=@{}; if ($null -ne $before.hostconfig) { $before.hostconfig.PSObject.Properties | ForEach-Object { $oldHost[$_.Name]=$_.Value } }
+    $newHost=$after.hostconfig
+    foreach ($hp in @($oldHost.Keys + $newHost.Keys | Sort-Object -Unique)) {
+        if (-not $oldHost.ContainsKey($hp) -or -not $newHost.Contains($hp) -or -not (Same $oldHost[$hp] $newHost[$hp])) {
+            Write-Output "[GROK_VERIFY_WARNING] host config change: $hp"
+        }
+    }
     $old=@{}; $before.protected.PSObject.Properties | ForEach-Object { $old[$_.Name]=$_.Value }
     $new=$after.protected; $paths=@($old.Keys + $new.Keys | Sort-Object -Unique)
     $changed=@($paths | Where-Object { -not $old.ContainsKey($_) -or -not $new.Contains($_) -or -not (Same $old[$_] $new[$_]) })

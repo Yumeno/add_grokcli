@@ -15,17 +15,24 @@ description: Grok CLIを実装担当として明示的に起動し、cleanなGit
 4. タスク、変更可能範囲、変更禁止範囲、受け入れ条件、実行すべきテストをUTF-8の一時仕様ファイルへ具体的に記述する。Grokにはシェルを渡さない。テストは呼び出し元が実行する。
 5. コミット、push、PR作成、依存追加、破壊的操作を許可しない。`--yolo` と `--permission-mode bypassPermissions` は禁止する。
 6. 画像生成、画像編集、動画生成、動画編集を含む依頼では、仕様を書く前に「画像・動画の生成・編集」を行う。
+7. `grok inspect` で、global・組織配布（`managed_config.toml`、`requirements.toml`）・plugin・trust 済みリポジトリの hooks と設定を確認する。
 
 ## 画像・動画の生成・編集
 
 画像と動画も、コードと同じ1行で委任する。仕様を書く前に、この `SKILL.md` と同じディレクトリの `references/imagine.md` を読む。要点は次のとおり。
 
-- 仕様に `画像生成`、`画像編集`、`動画生成`、`動画編集` のいずれかを書く。helper がその語で Imagine の4ツールを付ける。`grok --tools` は付けない。
+- 仕様の先頭付近に、行頭から `操作: 画像生成` の形式で1行書く（`画像生成`、`画像編集`、`動画生成`、`動画編集` のいずれか。全角コロンも可）。helper はこの行だけで Imagine の4ツールを付ける。この行が無い仕様では画像・動画ツールは渡されず、委任先は生成できない。複数の操作があるなら操作行を複数書く。本文に「画像」「動画」と書いても解禁されない。`grok --tools` は付けない。例:
+
+```
+操作: 画像生成
+取り込みファイル名: assets/hero.jpg
+被写体: 昼の校門前に立つ黒髪ロングの女子高校生。アスペクト比: 2:3
+```
 - 仕様に書くのは要件である。被写体、アスペクト比、スタイル、避けたい要素、動画なら秒数と解像度、編集や参照なら画像の絶対パス。詳しいプロンプト文は委任先が書く。
 - 静止画の比率は `auto`、`1:1`、`16:9`、`9:16`、`3:2`、`2:3`。`1k`、`2k`、`quality`、`n`、`1080p` は書かない。1枚を動かす秒数は `6` か `10`、解像度は `480p` か `720p`。文章だけの動画、動画編集、動画延長はツールが無いので、仕様には生成せず報告して止める、と書く。
 - 委任先はシェルで複製できない。仕様に「複製しない。`ARTIFACT_PATH:` に絶対パスを報告する」と書く。helper の終了後、呼び出し元が同梱の `grok-artifact.ps1 import`（bash は `grok-artifact.sh import`）でリポジトリへ取り込む。拡張子は生成物の実体に合わせる。目視は省かない。
 
-操作の語を仕様に入れない依頼で Imagine が必要なら、1行に `-AllowMedia` / `--allow-media` を足す。コードだけの仕様では足さない。
+`-AllowMedia` / `--allow-media` は Imagine ツールを付けるだけの強制スイッチである。委任先は操作行が無い依頼では生成しない（safety 第12項）ので、通常は使わず、操作行を書く。テストや helper 側の判定を迂回したいときの手段として残す。コードだけの仕様では足さない。
 
 ## 実行
 
@@ -39,7 +46,7 @@ powershell -ExecutionPolicy Bypass -NoProfile -File "<解決したscripts>/grok-
 bash "<解決したscripts>/grok-implement.sh" --spec-file "/absolute/spec.txt" --repo "/absolute/repo"
 ```
 
-helperは実装モードでGrokを起動する。コードの編集は `search_replace`、読み取りは `read_file`、`grep`、`list_dir` に限る。シェル、Web、サブエージェント、`task`、`todo_write` は渡さない。仕様が画像生成、画像編集、動画生成、動画編集を含むときは、それに加えて `image_gen`、`image_edit`、`image_to_video`、`reference_to_video` を渡す。判定は仕様本文の語句で行う。これらの語が無い依頼で Imagine が必要なら `-AllowMedia` / `--allow-media` を付ける。コードだけの仕様では Imagine ツールは渡さない。`--sandbox workspace` はLinuxとmacOSでは書き込み範囲を制限する。Windowsではこのsandboxは適用されず、警告のあと制限なしで動く。Windowsでの実効境界はツールの allowlist と denylist である。`--prompt-file` が headless の `-p` と同じくこれらのフラグを有効にするかは、実 CLI では未確認である。
+helperは実装モードでGrokを起動する。コードの編集は `search_replace`、読み取りは `read_file`、`grep`、`list_dir` に限る。シェル、Web、サブエージェント、`task`、`todo_write` は渡さない。仕様が画像生成、画像編集、動画生成、動画編集を含むときは、それに加えて `image_gen`、`image_edit`、`image_to_video`、`reference_to_video` を渡す。判定は行頭の `操作: 画像生成` 形式の行だけで行い、本文の語句では解禁しない。コードだけの仕様では Imagine ツールは渡さない。MCP のメタツール（`search_tool`、`use_tool`）は既定で遮断する。ユーザーが MCP の利用を明示したときだけ `-AllowMcp` / `--allow-mcp` を付ける。既定では渡さない。`--sandbox workspace` はLinuxとmacOSでは書き込み範囲を制限する。Windowsではこのsandboxは適用されず、警告のあと制限なしで動く。Windowsでの実効境界はツールの allowlist と denylist である。`--prompt-file` が headless を起動しツール制限が有効になることは、Grok の headless guide に明記があり、実セッションのツール一覧でも確認した。
 
 ## 呼び出し元が回すループ
 
@@ -54,5 +61,6 @@ helperは実装モードでGrokを起動する。コードの編集は `search_r
 1. helperの成功申告を根拠に完了扱いしない。
 2. 実行前snapshotと比較し、`git status --short`、`git diff --stat`、`git diff` を自分で確認する。
 3. 依頼外変更、秘密情報、依存追加、危険なコマンド、テスト弱体化を検査する。
-4. 受け入れ条件に対応するテストを、既存環境で実行する。
-5. 問題があれば、変更内容を保持したまま具体的に報告する。無断でresetやcheckoutを行わない。
+4. 出力に `[GROK_VERIFY_WARNING]` が出た変更は hooks や指示ファイルなので、必ず内容を読む。
+5. 受け入れ条件に対応するテストを、既存環境で実行する。
+6. 問題があれば、変更内容を保持したまま具体的に報告する。無断でresetやcheckoutを行わない。

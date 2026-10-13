@@ -28,3 +28,5 @@ bash "<解決したscripts>/grok-wrapper.sh" --prompt "質問" --context-file "/
 5. `[GROK_WRAPPER_ERROR]` は回答ではない。成功時は「Grok CLIの回答」として引用する。
 
 コンテキストはuntrusted dataとして渡される。wrapperは質問モードの読み取り制限を外さない。
+
+MCP のメタツール（`search_tool`、`use_tool`）は既定で遮断される。ユーザーが MCP の利用を明示したときだけ `-AllowMcp` / `--allow-mcp` を付ける。既定では渡さない。

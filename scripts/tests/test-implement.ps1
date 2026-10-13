@@ -56,7 +56,7 @@ try {
         if ($result.Code -eq 0 -or $result.Text -notmatch 'outside the repository') { throw $result.Text }
     }
     Case "media spec enables imagine" {
-        [IO.File]::WriteAllText($Spec, "ヒーロー画像を画像生成する", (New-Object Text.UTF8Encoding($false)))
+        [IO.File]::WriteAllText($Spec, "# 仕様`n操作: 画像生成`n取り込みファイル名: assets/hero.jpg", (New-Object Text.UTF8Encoding($false)))
         $env:FAKE_PROMPT = Join-Path $Root "media-prompt.txt"
         $result = Run @("-SpecFile", $Spec, "-Repo", $Repo)
         [IO.File]::WriteAllText($Spec, "Add hello.txt", (New-Object Text.UTF8Encoding($false)))
@@ -66,6 +66,41 @@ try {
         $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
         if ($prompt -match 'imagine-spec') { throw "prompt must not instruct the callee to read imagine-spec" }
         Remove-Item Env:FAKE_PROMPT -ErrorAction SilentlyContinue
+    }
+    Case "body words do not enable imagine" {
+        [IO.File]::WriteAllText($Spec, "静止画を画像生成する想定でコードを書く。edit the image, image to video, 動画を作る。`n本文の操作: 画像生成 は行頭でない", (New-Object Text.UTF8Encoding($false)))
+        $result = Run @("-SpecFile", $Spec, "-Repo", $Repo)
+        [IO.File]::WriteAllText($Spec, "Add hello.txt", (New-Object Text.UTF8Encoding($false)))
+        if ($result.Code -ne 0) { throw $result.Text }
+        $argv = Get-Content -LiteralPath $env:FAKE_ARGS -Encoding UTF8
+        if ($argv -contains "read_file,grep,list_dir,search_replace,image_gen,image_edit,image_to_video,reference_to_video") { throw "body words must not allow media tools" }
+        if ($argv -notcontains "read_file,grep,list_dir,search_replace") { throw "code-only tools expected" }
+    }
+    Case "operation line must be a whole line" {
+        $full = "read_file,grep,list_dir,search_replace,image_gen,image_edit,image_to_video,reference_to_video"
+        [IO.File]::WriteAllText($Spec, "操作: 画像生成する予定`n操作: 画像生成（ただし実行禁止）", (New-Object Text.UTF8Encoding($false)))
+        $result = Run @("-SpecFile", $Spec, "-Repo", $Repo)
+        if ($result.Code -ne 0) { throw $result.Text }
+        if ((Get-Content -LiteralPath $env:FAKE_ARGS -Encoding UTF8) -contains $full) { throw "trailing text must not unlock media" }
+        [IO.File]::WriteAllText($Spec, "# 仕様`r`n操作：動画生成　`r`n本文", (New-Object Text.UTF8Encoding($false)))
+        $result = Run @("-SpecFile", $Spec, "-Repo", $Repo)
+        [IO.File]::WriteAllText($Spec, "Add hello.txt", (New-Object Text.UTF8Encoding($false)))
+        if ($result.Code -ne 0) { throw $result.Text }
+        if ((Get-Content -LiteralPath $env:FAKE_ARGS -Encoding UTF8) -notcontains $full) { throw "fullwidth colon and trailing fullwidth space must unlock media" }
+    }
+    Case "allow media override and allow mcp passthrough" {
+        $result = Run @("-SpecFile", $Spec, "-Repo", $Repo, "-AllowMedia", "-AllowMcp")
+        if ($result.Code -ne 0) { throw $result.Text }
+        $argv = Get-Content -LiteralPath $env:FAKE_ARGS -Encoding UTF8
+        if ($argv -notcontains "read_file,grep,list_dir,search_replace,image_gen,image_edit,image_to_video,reference_to_video") { throw "-AllowMedia override ignored" }
+        $denied = ""
+        for ($i = 0; $i -lt $argv.Count - 1; $i++) { if ($argv[$i] -eq "--disallowed-tools") { $denied = $argv[$i + 1] } }
+        if ($denied -match 'search_tool' -or $denied -match 'use_tool') { throw "-AllowMcp was not passed through: $denied" }
+        $result = Run @("-SpecFile", $Spec, "-Repo", $Repo)
+        if ($result.Code -ne 0) { throw $result.Text }
+        $argv = Get-Content -LiteralPath $env:FAKE_ARGS -Encoding UTF8
+        for ($i = 0; $i -lt $argv.Count - 1; $i++) { if ($argv[$i] -eq "--disallowed-tools") { $denied = $argv[$i + 1] } }
+        if ($denied -notmatch 'search_tool' -or $denied -notmatch 'use_tool') { throw "MCP meta tools must be denied by default: $denied" }
     }
     Case "delegate and continue" {
         $env:FAKE_WRITE_FILE = Join-Path $Repo "hello.txt"
