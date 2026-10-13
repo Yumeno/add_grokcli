@@ -145,7 +145,7 @@ try {
     }
     Case "read and edit deny rules" {
         $env:FAKE_MODE = "success"
-        $readRules = @('Read(**/.ssh/**)', 'Read(**/.aws/**)', 'Read(**/.gnupg/**)', 'Read(**/.grok/**)', 'Read(**/.claude/**)', 'Read(**/.codex/**)', 'Read(**/.cursor/**)', 'Read(**/.gemini/**)', 'Read(**/.git/**)', 'Read(**/.env)', 'Read(**/.env.*)', 'Read(**/*.pem)', 'Read(**/*.key)', 'Read(**/*.p12)', 'Read(**/*.pfx)', 'Read(**/id_rsa*)', 'Read(**/id_ed25519*)')
+        $readRules = @('Read(**/.git)', 'Read(**/.ssh)', 'Read(**/.aws)', 'Read(**/.gnupg)', 'Read(**/.grok)', 'Read(**/.claude)', 'Read(**/.codex)', 'Read(**/.cursor)', 'Read(**/.gemini)', 'Read(**/.ssh/**)', 'Read(**/.aws/**)', 'Read(**/.gnupg/**)', 'Read(**/.grok/**)', 'Read(**/.claude/**)', 'Read(**/.codex/**)', 'Read(**/.cursor/**)', 'Read(**/.gemini/**)', 'Read(**/.git/**)', 'Read(**/.env)', 'Read(**/.env.*)', 'Read(**/*.pem)', 'Read(**/*.key)', 'Read(**/*.p12)', 'Read(**/*.pfx)', 'Read(**/id_rsa*)', 'Read(**/id_ed25519*)')
         $editRules = @('Edit(**/.git/**)', 'Edit(**/.gitmodules)', 'Edit(**/.env)', 'Edit(**/.env.*)', 'Edit(**/.claude/settings*.json)', 'Edit(**/.mcp.json)', 'Edit(**/.cursor/hooks.json)', 'Edit(**/.cursor/mcp.json)', 'Edit(**/.grok/**)', 'Edit(**/.codex/config.toml)', 'Edit(**/.gemini/settings.json)', 'Edit(**/.github/workflows/**)', 'Edit(**/.vscode/tasks.json)', 'Edit(**/.vscode/launch.json)', 'Edit(**/*.pem)', 'Edit(**/*.key)', 'Edit(**/*.p12)', 'Edit(**/*.pfx)')
         $result = Run @("-Mode", "ask", "-Prompt", "x", "-WorkDir", $Work)
         if ($result.Code -ne 0) { throw $result.Text }
@@ -232,6 +232,41 @@ try {
         $env:FAKE_MODE = "denied"
         $result = Run @("-Prompt", "x", "-WorkDir", $Work)
         if ($result.Code -eq 0 -or $result.Text -notmatch '\[GROK_DENIED_ACTIONS\]') { throw $result.Text }
+    }
+    Case "policy denial is reported with its reason and the answer succeeds" {
+        $env:FAKE_MODE = "policy-denied"
+        $result = Run @("-Prompt", "x", "-WorkDir", $Work)
+        $env:FAKE_MODE = "success"
+        if ($result.Code -ne 0 -or $result.Text -notmatch 'fake response') { throw "exit $($result.Code): $($result.Text)" }
+        if ($result.Text -notmatch '\[GROK_DENIED_ACTIONS\] read_file \(denied: deny rule on read matching "\*\*/\.env"\)') { throw $result.Text }
+        if ($result.Text -notmatch 'GROK: tool=read_file status=failed reason=Tool `read_file` was not executed') { throw $result.Text }
+        if ($result.Text -notmatch 'GROK: tool=read_file status=pending') { throw $result.Text }
+        if ($result.Text -match 'status=(?
+|$)') { throw "empty status line leaked: $($result.Text)" }
+        if ($result.Text -match 'tool=call-1-0') { throw "tool name was not remembered: $($result.Text)" }
+    }
+    Case "plain failed update is not a denial and shows its reason" {
+        $env:FAKE_MODE = "failed-plain"
+        $result = Run @("-Prompt", "x", "-WorkDir", $Work)
+        $env:FAKE_MODE = "success"
+        if ($result.Code -ne 0) { throw $result.Text }
+        if ($result.Text -notmatch 'GROK: tool=read_file status=failed reason=boom') { throw $result.Text }
+        if ($result.Text -match 'GROK_DENIED_ACTIONS') { throw "plain failure was treated as a denial: $($result.Text)" }
+    }
+    Case "rawOutput text cannot make a failed update a denial" {
+        $env:FAKE_MODE = "failed-rawoutput-lure"
+        $result = Run @("-Prompt", "x", "-WorkDir", $Work)
+        $env:FAKE_MODE = "success"
+        if ($result.Code -ne 0) { throw $result.Text }
+        if ($result.Text -match 'GROK_DENIED_ACTIONS') { throw "rawOutput lure was treated as a denial: $($result.Text)" }
+        if ($result.Text -notmatch 'status=failed reason=boom .*lure') { throw $result.Text }
+    }
+    Case "FAILED status with the anchored text is a denial" {
+        $env:FAKE_MODE = "policy-denied-upper"
+        $result = Run @("-Prompt", "x", "-WorkDir", $Work)
+        $env:FAKE_MODE = "success"
+        if ($result.Code -ne 0) { throw $result.Text }
+        if ($result.Text -notmatch '\[GROK_DENIED_ACTIONS\] read_file \(denied: deny rule on read matching "\*\*/\.env"\)') { throw $result.Text }
     }
     Case "bad stop and error event" {
         $env:FAKE_MODE = "success"

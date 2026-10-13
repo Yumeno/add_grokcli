@@ -122,6 +122,56 @@ try {
         $result = Run @("-Repo", $Repo, "-Session", $Session, "-CloseSession")
         if ($result.Code -ne 0 -or (Test-Path -LiteralPath $Session)) { throw $result.Text }
     }
+    Case "duplicate keys in the session file are rejected" {
+        Remove-Item -LiteralPath (Join-Path $Repo "hello.txt") -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Join-Path $Repo "other.txt") -Force -ErrorAction SilentlyContinue
+        $dupSession = Join-Path $Root "dup-session.json"
+        $env:FAKE_WRITE_FILE = Join-Path $Repo "hello.txt"
+        $result = Run @("-SpecFile", $Spec, "-Repo", $Repo, "-Session", $dupSession)
+        if ($result.Code -ne 0 -or $result.Text -notmatch '\[GROK_SESSION\] round=1') { throw $result.Text }
+        $original = [IO.File]::ReadAllText($dupSession)
+        # A repeated top-level key: ConvertFrom-Json would silently keep the last value.
+        $index = $original.IndexOf("{")
+        $tampered = $original.Substring(0, $index + 1) + '"round": 99, ' + $original.Substring($index + 1)
+        [IO.File]::WriteAllText($dupSession, $tampered, (New-Object Text.UTF8Encoding($false)))
+        $result = Run @("-SpecFile", $Spec, "-Repo", $Repo, "-Session", $dupSession)
+        if ($result.Code -eq 0 -or $result.Text -notmatch "Session file is invalid: duplicated field 'round'") { throw $result.Text }
+        if (Test-Path -LiteralPath "$dupSession.lock") { throw "lock leaked after the rejection" }
+        # A nested repeated key is rejected too.
+        $nested = $original.Replace('"owned":', '"owned": [], "x": {"a": 1, "a": 2}, "owned_unused":')
+        [IO.File]::WriteAllText($dupSession, $nested, (New-Object Text.UTF8Encoding($false)))
+        $result = Run @("-SpecFile", $Spec, "-Repo", $Repo, "-Session", $dupSession)
+        if ($result.Code -eq 0 -or $result.Text -notmatch "Session file is invalid: duplicated field 'a'") { throw $result.Text }
+        # The untouched file still continues.
+        [IO.File]::WriteAllText($dupSession, $original, (New-Object Text.UTF8Encoding($false)))
+        $result = Run @("-SpecFile", $Spec, "-Repo", $Repo, "-Session", $dupSession)
+        if ($result.Code -ne 0 -or $result.Text -notmatch '\[GROK_SESSION\] round=2') { throw $result.Text }
+    }
+    Case "fractional round is rejected" {
+        $roundSession = Join-Path $Root "round-session.json"
+        $env:FAKE_WRITE_FILE = ""
+        Remove-Item -LiteralPath (Join-Path $Repo "hello.txt") -Force -ErrorAction SilentlyContinue
+        $result = Run @("-SpecFile", $Spec, "-Repo", $Repo, "-Session", $roundSession)
+        if ($result.Code -ne 0) { throw $result.Text }
+        $original = [IO.File]::ReadAllText($roundSession)
+        $tampered = [regex]::Replace($original, '"round":\s*1', '"round": 1.5')
+        if ($tampered -eq $original) { throw "could not tamper with round: $original" }
+        [IO.File]::WriteAllText($roundSession, $tampered, (New-Object Text.UTF8Encoding($false)))
+        $result = Run @("-SpecFile", $Spec, "-Repo", $Repo, "-Session", $roundSession)
+        if ($result.Code -eq 0 -or $result.Text -notmatch 'Session file is invalid: round is not a positive integer') { throw $result.Text }
+        $whole = [regex]::Replace($original, '"round":\s*1', '"round": 1.0')
+        [IO.File]::WriteAllText($roundSession, $whole, (New-Object Text.UTF8Encoding($false)))
+        $result = Run @("-SpecFile", $Spec, "-Repo", $Repo, "-Session", $roundSession)
+        if ($result.Code -ne 0 -or $result.Text -notmatch 'round=2') { throw "1.0 should still be accepted: $($result.Text)" }
+    }
+    Case "foreign lock blocks the run and is kept" {
+        $lockSession = Join-Path $Root "lock-session.json"
+        [IO.File]::WriteAllText("$lockSession.lock", "pid=1 time=2026-01-01T00:00:00Z`n", (New-Object Text.UTF8Encoding($false)))
+        $result = Run @("-SpecFile", $Spec, "-Repo", $Repo, "-Session", $lockSession)
+        if ($result.Code -eq 0 -or $result.Text -notmatch 'Session is locked by another run') { throw $result.Text }
+        if (-not (Test-Path -LiteralPath "$lockSession.lock")) { throw "foreign lock was removed" }
+        if (Test-Path -LiteralPath $lockSession) { throw "session was created while locked" }
+    }
 } finally {
     Remove-Item Env:FAKE_WRITE_FILE -ErrorAction SilentlyContinue
     Remove-Item Env:FAKE_MODE -ErrorAction SilentlyContinue

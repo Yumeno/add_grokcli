@@ -122,9 +122,45 @@ function Test-OwnedPathValid([string]$Path) {
     if ($Path.Contains("\")) { Fail 1 "Session file is invalid: owned entry must use forward slashes: $Path" }
     foreach ($seg in $Path -split '/') { if ($seg -eq '..') { Fail 1 "Session file is invalid: owned entry contains '..': $Path" } }
 }
+# ConvertFrom-Json and JavaScriptSerializer both keep the last value for a repeated key without error,
+# so repeated keys are found with a small tokenizer. Input must already be known to be valid JSON.
+function Find-DuplicateJsonKey([string]$Json) {
+    Add-Type -AssemblyName System.Web.Extensions
+    $ser = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+    $stack = New-Object Collections.Generic.List[object]
+    $i = 0
+    $n = $Json.Length
+    while ($i -lt $n) {
+        $c = $Json[$i]
+        if ($c -eq '"') {
+            $start = $i + 1
+            $i++
+            while ($i -lt $n -and $Json[$i] -ne '"') { if ($Json[$i] -eq '\') { $i++ }; $i++ }
+            $rawKey = $Json.Substring($start, $i - $start)
+            $top = if ($stack.Count) { $stack[$stack.Count - 1] } else { $null }
+            if ($null -ne $top -and $top.IsObject -and $top.ExpectKey) {
+                $key = [string]$ser.DeserializeObject('"' + $rawKey + '"')
+                if (-not $top.Seen.Add($key)) { return $key }
+                $top.ExpectKey = $false
+            }
+        } elseif ($c -eq '{') {
+            $stack.Add([pscustomobject]@{ IsObject = $true; ExpectKey = $true; Seen = (New-Object Collections.Generic.HashSet[string]([StringComparer]::Ordinal)) })
+        } elseif ($c -eq '[') {
+            $stack.Add([pscustomobject]@{ IsObject = $false; ExpectKey = $false; Seen = $null })
+        } elseif ($c -eq '}' -or $c -eq ']') {
+            if ($stack.Count) { $stack.RemoveAt($stack.Count - 1) }
+        } elseif ($c -eq ',') {
+            if ($stack.Count -and $stack[$stack.Count - 1].IsObject) { $stack[$stack.Count - 1].ExpectKey = $true }
+        }
+        $i++
+    }
+    return $null
+}
 function Read-SessionStrict([string]$Path, [string]$ExpectedSnapshot) {
     $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
     try { $obj = $raw | ConvertFrom-Json } catch { Fail 1 "Session file is invalid: not valid JSON." }
+    $dupKey = Find-DuplicateJsonKey $raw
+    if ($null -ne $dupKey) { Fail 1 "Session file is invalid: duplicated field '$dupKey'." }
     $props = @($obj.PSObject.Properties | ForEach-Object { $_.Name })
     $dupes = @($props | Group-Object | Where-Object { $_.Count -gt 1 })
     if ($dupes.Count) { Fail 1 "Session file is invalid: duplicated field '$($dupes[0].Name)'." }
@@ -139,7 +175,10 @@ function Read-SessionStrict([string]$Path, [string]$ExpectedSnapshot) {
     if ($obj.snapshot -isnot [string] -or $obj.snapshot -ine $ExpectedSnapshot) { Fail 1 "Session file is invalid: unexpected snapshot path: $($obj.snapshot)" }
     if ($obj.grok_session -isnot [string] -or $obj.grok_session -notmatch $UuidRegex) { Fail 1 "Session file is invalid: grok_session is not a UUID." }
     $roundOk = $false
-    if ($obj.round -is [int] -or $obj.round -is [long] -or $obj.round -is [decimal]) { if ([int64]$obj.round -ge 1) { $roundOk = $true } }
+    if ($obj.round -is [int] -or $obj.round -is [long] -or $obj.round -is [decimal] -or $obj.round -is [double]) {
+        $roundDecimal = [decimal]$obj.round
+        if ([decimal]::Truncate($roundDecimal) -eq $roundDecimal -and $roundDecimal -ge 1) { $roundOk = $true }
+    }
     if (-not $roundOk) { Fail 1 "Session file is invalid: round is not a positive integer: $($obj.round)" }
     $ownedList = @()
     if ($null -ne $obj.owned) { $ownedList = @($obj.owned) }

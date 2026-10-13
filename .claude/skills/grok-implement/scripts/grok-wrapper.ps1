@@ -105,6 +105,38 @@ function Quote-Arg([string]$Value) {
     if ($Value -notmatch '[\s"()]' -and $Value) { return $Value }
     return '"' + ($Value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
 }
+function Get-ToolText($Obj) {
+    # Concatenates the text of a tool update (content[].content.text, rawOutput, or a plain string).
+    $parts = New-Object Collections.Generic.List[string]
+    $walk = $null
+    $walk = {
+        param($node)
+        if ($null -eq $node) { return }
+        if ($node -is [string]) { $parts.Add($node); return }
+        if ($node -is [Collections.IDictionary]) { foreach ($k in $node.Keys) { if ($k -ne "type") { & $walk $node[$k] } }; return }
+        if ($node -is [Collections.IEnumerable]) { foreach ($v in $node) { & $walk $v } }
+    }
+    foreach ($key in @("content", "rawOutput")) {
+        $value = $null
+        try { $value = $Obj[$key] } catch { $value = $null }
+        & $walk $value
+    }
+    return ($parts -join " ")
+}
+function Get-PolicyDenialText($Obj) {
+    # Only content[].content.text that starts with the anchored form counts as a policy denial.
+    $content = $null
+    try { $content = $Obj["content"] } catch { return "" }
+    if ($null -eq $content -or $content -is [string] -or $content -isnot [Collections.IEnumerable]) { return "" }
+    foreach ($item in $content) {
+        if ($item -isnot [Collections.IDictionary]) { continue }
+        $inner = $item["content"]
+        $text = $null
+        if ($inner -is [Collections.IDictionary]) { $text = $inner["text"] }
+        if ($text -is [string] -and $text -cmatch '^Tool `[^`]+` was not executed: Denied by permission policy:') { return $text }
+    }
+    return ""
+}
 function Get-DictString($Obj, [string]$Key) {
     if ($null -eq $Obj) { return "" }
     $value = $null
@@ -216,6 +248,8 @@ $grokArgs = @(
 )
 $mcpDeny = if ($AllowMcp) { "" } else { ",search_tool,use_tool" }
 $readDenyRules = @(
+    'Read(**/.git)', 'Read(**/.ssh)', 'Read(**/.aws)', 'Read(**/.gnupg)', 'Read(**/.grok)', 'Read(**/.claude)',
+    'Read(**/.codex)', 'Read(**/.cursor)', 'Read(**/.gemini)',
     'Read(**/.ssh/**)', 'Read(**/.aws/**)', 'Read(**/.gnupg/**)', 'Read(**/.grok/**)', 'Read(**/.claude/**)',
     'Read(**/.codex/**)', 'Read(**/.cursor/**)', 'Read(**/.gemini/**)', 'Read(**/.git/**)',
     'Read(**/.env)', 'Read(**/.env.*)', 'Read(**/*.pem)', 'Read(**/*.key)', 'Read(**/*.p12)', 'Read(**/*.pfx)',
@@ -311,6 +345,7 @@ try {
     $sawError = $false
     $errorMessage = ""
     $denied = New-Object Collections.Generic.List[string]
+    $toolNames = @{}
     $malformedCount = 0
     $firstMalformed = ""
     $deadline = [DateTime]::UtcNow.AddSeconds($Timeout)
@@ -346,13 +381,28 @@ try {
                 $script:StreamedEndsWithNewline = $data.EndsWith("`n")
             }
         } elseif ($typeName -eq "tool_call" -or $typeName -eq "tool_call_update") {
+            $callId = Get-DictString $obj "toolCallId"
             $toolName = Get-DictString $obj "toolName"
-            if (-not $toolName) { $toolName = Get-DictString $obj "toolCallId" }
+            if ($toolName -and $callId) { $toolNames[$callId] = $toolName }
+            if (-not $toolName -and $callId -and $toolNames.ContainsKey($callId)) { $toolName = $toolNames[$callId] }
+            if (-not $toolName) { $toolName = $callId }
             $status = Get-DictString $obj "status"
-            [Console]::Error.WriteLine("GROK: tool=$toolName status=$status")
-            if ($status -match '^(?i)denied|blocked$') {
-                $entry = "$toolName ($status)"
-                if (-not $denied.Contains($entry)) { $denied.Add($entry) }
+            if ($status) {
+                $failText = ""
+                if ($status -eq "failed") { $failText = (Get-ToolText $obj) -replace '\s+', ' ' }
+                $reasonSuffix = if ($failText) { " reason=" + $failText.Substring(0, [Math]::Min(200, $failText.Length)) } else { "" }
+                [Console]::Error.WriteLine("GROK: tool=$toolName status=$status$reasonSuffix")
+                $entry = ""
+                if ($status -match '^(?i)denied|blocked$') { $entry = "$toolName ($status)" }
+                elseif ($status -eq "failed") {
+                    $denialText = (Get-PolicyDenialText $obj) -replace '\s+', ' '
+                    if ($denialText) {
+                        $reason = $denialText -replace '^.*?Denied by permission policy:\s*', ''
+                        if ($reason.Length -gt 200) { $reason = $reason.Substring(0, 200) }
+                        $entry = "$toolName (denied: $reason)"
+                    }
+                }
+                if ($entry -and -not $denied.Contains($entry)) { $denied.Add($entry) }
             }
         } elseif ($typeName -eq "error") {
             $sawError = $true

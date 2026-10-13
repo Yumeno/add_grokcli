@@ -10,7 +10,7 @@ description: テキスト、画像、git diff、git logなどのコンテキス�
 ## 手順
 
 1. 質問が空なら内容を確認する。ファイルやdiffの依頼なら、必要な範囲だけをUTF-8のコンテキストファイルにまとめる。リポジトリ全体を渡さない。
-2. 画像は絶対パスを1行1件で並べたUTF-8リストにする。WindowsのwrapperはPNG、JPEG、PDF、WAV、MP3、MP4を受け付ける。bash版はmedia未対応なので、添付があるときはPowerShell版を使う。
+2. 画像は絶対パスを1行1件で並べたUTF-8リストにする。PowerShell版もbash版のwrapperも、PNG、JPEG、PDF、WAV、MP3、MP4を受け付ける（`-Attachment` / `-AttachmentList`、bashは `--attachment` / `--attachment-list`）。
 3. Windowsでは次を使う。
 
 ```powershell

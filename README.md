@@ -4,7 +4,7 @@ Claude Code、Codex、Antigravity CLI から Grok CLI (`grok`) へ質問、レ�
 
 > Agent Skills to delegate questions, code reviews, and implementation tasks to Grok CLI from Claude Code, Codex CLI, or Antigravity CLI. Documentation is in Japanese.
 
-これは開発初期の実装です。実通信の E2E は、2026-10-13 07:35 に一時リポジトリで implement モード + 画像生成（`-AllowMedia` 相当）を1回走らせただけです。ask モードとコードのみの implement は実 Grok では未実施です。自動テストは Grok を起動せず、偽の `grok` で wrapper の引数と出力契約を確認します。
+これは開発初期の実装です。実 Grok（v1.0.50）での E2E は、2026-10-13 に次を確認しました。ask モードの応答（`read_file, list_dir, grep` のみがツール一覧に出て、`search_tool` / `use_tool` は出ない）。コードのみの implement（`search_replace` で新規ファイルを作成でき、検収は `[GROK_VERIFY_OK]`）。`Read` の deny の発火（`.env` の `read_file` が `Denied by permission policy` で拒否される）。ディレクトリ単位の deny（`Read(**/.git)`）が `list_dir` に効くこと（`**/.git/**` だけでは `list_dir .git` が通る）。`grep` が `Read(**/*.pem)` を尊重すること。ask と implement の回では、`prompt_context.json` の `agents_md_files` が空で、`Claude.md` は送られなくなった。画像生成つきの implement は 07:35 の1件です。media 付きの継続や ask の media は未確認です。自動テストは Grok を起動せず、偽の `grok` で wrapper の引数と出力契約を確認します。
 
 ## 提供するスキル
 
@@ -67,7 +67,7 @@ bash scripts/install-for-antigravity.sh
 
 MCP のメタツール `search_tool` と `use_tool` は、`--tools` の allowlist を使っても deny しない限り残る。両モードで `--disallowed-tools` に入れて既定で遮断する。ユーザーが MCP の利用を明示したときだけ `-AllowMcp` / `--allow-mcp` で外す。
 
-`--deny` のルールで、秘密情報と設定ファイルを読ませず、実装モードでは書かせない。読み取りは `.ssh`、`.aws`、`.gnupg`、`.grok`、`.claude`、`.codex`、`.cursor`、`.gemini`、`.git`、`.env*`、鍵・証明書（`*.pem`、`*.key`、`*.p12`、`*.pfx`、`id_rsa*`、`id_ed25519*`）を拒否する。実装モードはさらに `.git`、`.env*`、`.claude/settings*.json`、`.grok`、`.github/workflows`、`*.pem`、`*.key` への編集を拒否する。`Read` の deny は grep にも効き、deny は allow より優先される。
+`--deny` のルールで、ディレクトリ自体への `list_dir` を止めるため、`Read(**/.git)`、`Read(**/.ssh)`、`Read(**/.aws)`、`Read(**/.gnupg)`、`Read(**/.grok)`、`Read(**/.claude)`、`Read(**/.codex)`、`Read(**/.cursor)`、`Read(**/.gemini)`（ディレクトリ単位）と、既存の `Read(**/<dir>/**)`（配下のファイル単位）の両方を入れる。秘密情報と設定ファイルを読ませず、実装モードでは書かせない。読み取りは `.ssh`、`.aws`、`.gnupg`、`.grok`、`.claude`、`.codex`、`.cursor`、`.gemini`、`.git`、`.env*`、鍵・証明書（`*.pem`、`*.key`、`*.p12`、`*.pfx`、`id_rsa*`、`id_ed25519*`）を拒否する。実装モードはさらに `.git`、`.env*`、`.claude/settings*.json`、`.grok`、`.github/workflows`、`*.pem`、`*.key` への編集を拒否する。`Read` の deny は grep にも効き（実 Grok で確認）、deny は allow より優先される。
 
 wrapper は Grok の Claude / Cursor 互換の走査（CLAUDE.md、hooks、MCP 設定、rules、skills）を、子プロセスの環境変数 `GROK_CLAUDE_*_ENABLED` と `GROK_CURSOR_*_ENABLED`（各 AGENTS、HOOKS、MCPS、RULES、SKILLS の計10個）を `0` にして無効にする。wrapper 自身の環境は変えない。Codex 互換の走査（`.agents/`、`compat.codex.*`）には無効化手段が無いので、preamble で起動を禁止する。対象リポジトリの `.grok/hooks/` は、folder trust を与えていれば Grok 側で実行され得る。
 
@@ -77,7 +77,7 @@ wrapper は Grok の Claude / Cursor 互換の走査（CLAUDE.md、hooks、MCP �
 
 継続に使うセッション ID は UUID だけを受け付ける。タイトルでの `--resume` と、引数なしの `--resume` / `--continue` は使わない。
 
-失敗は stdout の `[GROK_WRAPPER_ERROR]` で示す。ツールの開始と完了は stderr の `GROK: tool=...` 行である。
+失敗は stdout の `[GROK_WRAPPER_ERROR]` で示す。ツールの開始と完了は stderr の `GROK: tool=...` 行である。ツールの拒否は `denied` / `blocked` ではなく、`type: tool_call_update`、`status: failed`、`toolName` なしで、本文に `Denied by permission policy` を含む形で来る。wrapper は `toolCallId` から `toolName` を引き、`content[].content.text` が `Tool `<name>` was not executed: Denied by permission policy:` で始まる `failed` だけを拒否として扱い（`rawOutput` は stderr の `reason=` 表示にだけ使い、判定には使わない）、`[GROK_DENIED_ACTIONS] read_file (denied: deny rule on read matching "**/.env")` のように理由つきで報告する（回答自体は成功として返す）。status が空の update は stderr に出さない。
 
 ## 実装委任
 
@@ -91,10 +91,14 @@ Get-ChildItem scripts\tests\test-*.ps1 | ForEach-Object {
 }
 ```
 
-bash 版の wrapper は media 添付を受け付けない。添付があるときは PowerShell 版を使う。bash 版の実装委任にはセッション lock がまだない。bash 版の自動テストはこの着手時点では回していない。
+bash 版（Git Bash を含む）にも同じ構成の自動テストがある。偽の `grok` は `scripts/tests/fake-grok.sh` で、`GROK_BIN` で差し替える。各テストは最後に `OK <件数>` を出し、失敗があれば非 0 で終了する。
+
+```bash
+for t in scripts/tests/test-wrapper.sh scripts/tests/test-implement.sh scripts/tests/test-verify.sh scripts/tests/test-artifact.sh; do bash "$t"; done
+```
+
+bash 版の wrapper、実装委任、検収は PowerShell 版と同じ契約で動く。media 添付（`--attachment`、`--attachment-list`）、セッション lock（`<session>.lock`）、セッションファイルの厳格検証、検収の `--allow` を含む。実 Grok を通した E2E は PowerShell 版でしか走らせていない。bash 版は偽の `grok` でのみ確認している。
 
 ## まだやらないこと
 
-- ask モードとコードのみの implement の実通信 E2E
-- bash 版の media staging
 - Grok の対話 TUI への相乗り

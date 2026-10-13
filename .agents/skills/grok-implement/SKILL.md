@@ -46,6 +46,8 @@ powershell -ExecutionPolicy Bypass -NoProfile -File "<解決したscripts>/grok-
 bash "<解決したscripts>/grok-implement.sh" --spec-file "/absolute/spec.txt" --repo "/absolute/repo"
 ```
 
+bash版はPowerShell版と同じ契約で動く。画像などの添付は `-Attachment` / `-AttachmentList`（bashは `--attachment` / `--attachment-list`）で渡し、セッションは `<session>.lock` で排他する。bash版はGit Bash上でも使える。
+
 helperは実装モードでGrokを起動する。コードの編集は `search_replace`、読み取りは `read_file`、`grep`、`list_dir` に限る。シェル、Web、サブエージェント、`task`、`todo_write` は渡さない。仕様が画像生成、画像編集、動画生成、動画編集を含むときは、それに加えて `image_gen`、`image_edit`、`image_to_video`、`reference_to_video` を渡す。判定は行頭の `操作: 画像生成` 形式の行だけで行い、本文の語句では解禁しない。コードだけの仕様では Imagine ツールは渡さない。MCP のメタツール（`search_tool`、`use_tool`）は既定で遮断する。ユーザーが MCP の利用を明示したときだけ `-AllowMcp` / `--allow-mcp` を付ける。既定では渡さない。`--sandbox workspace` はLinuxとmacOSでは書き込み範囲を制限する。Windowsではこのsandboxは適用されず、警告のあと制限なしで動く。Windowsでの実効境界はツールの allowlist と denylist である。`--prompt-file` が headless を起動しツール制限が有効になることは、Grok の headless guide に明記があり、実セッションのツール一覧でも確認した。
 
 ## 呼び出し元が回すループ

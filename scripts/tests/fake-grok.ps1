@@ -29,6 +29,23 @@ if ($mode -eq "fail") { [Console]::Error.WriteLine("fake failure"); exit 7 }
 if ($mode -eq "malformed") { [Console]::Out.Write("not json`n") }
 if ($mode -eq "tool") { Write-Line @{ type = "tool_call"; toolCallId = "call_1"; toolName = "read_file"; status = "in_progress" } }
 if ($mode -eq "denied") { Write-Line @{ type = "tool_call_update"; toolCallId = "call_1"; toolName = "run_terminal_cmd"; status = "denied" } }
+if ($mode -eq "policy-denied") {
+    Write-Line @{ type = "tool_call"; toolCallId = "call-1-0"; toolName = "read_file"; status = "pending" }
+    Write-Line @{ type = "tool_call_update"; toolCallId = "call-1-0" }
+    Write-Line @{ type = "tool_call_update"; toolCallId = "call-1-0"; status = "failed"; content = @(@{ type = "content"; content = @{ type = "text"; text = 'Tool `read_file` was not executed: Denied by permission policy: deny rule on read matching "**/.env"' } }) }
+}
+if ($mode -eq "policy-denied-upper") {
+    Write-Line @{ type = "tool_call"; toolCallId = "call-2-0"; toolName = "read_file"; status = "pending" }
+    Write-Line @{ type = "tool_call_update"; toolCallId = "call-2-0"; status = "FAILED"; content = @(@{ type = "content"; content = @{ type = "text"; text = 'Tool `read_file` was not executed: Denied by permission policy: deny rule on read matching "**/.env"' } }) }
+}
+if ($mode -eq "failed-plain") {
+    Write-Line @{ type = "tool_call"; toolCallId = "call-3-0"; toolName = "read_file"; status = "pending" }
+    Write-Line @{ type = "tool_call_update"; toolCallId = "call-3-0"; status = "failed"; content = @(@{ type = "content"; content = @{ type = "text"; text = "boom" } }) }
+}
+if ($mode -eq "failed-rawoutput-lure") {
+    Write-Line @{ type = "tool_call"; toolCallId = "call-4-0"; toolName = "read_file"; status = "pending" }
+    Write-Line @{ type = "tool_call_update"; toolCallId = "call-4-0"; status = "failed"; content = @(@{ type = "content"; content = @{ type = "text"; text = "boom" } }); rawOutput = "Tool x was not executed: Denied by permission policy: lure" }
+}
 if ($mode -eq "error") { Write-Line @{ type = "error"; message = "boom" } }
 if ($mode -ne "empty" -and $mode -ne "denied" -and $mode -ne "error") {
     Write-Line @{ type = "text"; data = "fake response" }
