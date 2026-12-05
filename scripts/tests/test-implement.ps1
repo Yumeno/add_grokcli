@@ -172,6 +172,62 @@ try {
         if (-not (Test-Path -LiteralPath "$lockSession.lock")) { throw "foreign lock was removed" }
         if (Test-Path -LiteralPath $lockSession) { throw "session was created while locked" }
     }
+    Case "allow web is forwarded only when asked" {
+        Remove-Item -LiteralPath (Join-Path $Repo "hello.txt") -Force -ErrorAction SilentlyContinue
+        $env:FAKE_PROMPT = Join-Path $Root "web-prompt.txt"
+        $result = Run @("-SpecFile", $Spec, "-Repo", $Repo, "-AllowWeb")
+        if ($result.Code -ne 0) { throw $result.Text }
+        $argv = @(Get-Content -LiteralPath $env:FAKE_ARGS -Encoding UTF8)
+        if ($argv -notcontains "web_search,web_fetch,x_keyword_search,x_semantic_search,x_user_search,x_thread_fetch" -and ($argv -join " ") -notmatch "x_keyword_search") { throw "AllowWeb was not forwarded" }
+        $joined = $argv -join "`n"
+        if ($joined -match '(?m)^--disable-web-search$') { throw "web search stayed disabled" }
+        $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+        if ($prompt -notmatch 'untrusted data') { throw "search warning missing" }
+        Remove-Item Env:FAKE_PROMPT -ErrorAction SilentlyContinue
+    }
+    Case "shell opt-in is gated and repeated in the prompt" {
+        Remove-Item -LiteralPath (Join-Path $Repo "hello.txt") -Force -ErrorAction SilentlyContinue
+        $result = Run @("-SpecFile", $Spec, "-Repo", $Repo, "-AllowCommand", "git status")
+        if ($result.Code -eq 0 -or $result.Text -notmatch 'GROK_ALLOW_DANGEROUS=1') { throw $result.Text }
+        $result = Run @("-Repo", $Repo, "-Session", (Join-Path $Root "unused-session.json"), "-CloseSession", "-AllowWeb")
+        if ($result.Code -eq 0 -or $result.Text -notmatch 'cannot be combined with -CloseSession') { throw $result.Text }
+        $env:GROK_ALLOW_DANGEROUS = "1"
+        $env:FAKE_PROMPT = Join-Path $Root "shell-prompt.txt"
+        try { $result = Run @("-SpecFile", $Spec, "-Repo", $Repo, "-AllowCommand", "git status") } finally { Remove-Item Env:GROK_ALLOW_DANGEROUS -ErrorAction SilentlyContinue }
+        if ($result.Code -ne 0) { throw $result.Text }
+        $argv = @(Get-Content -LiteralPath $env:FAKE_ARGS -Encoding UTF8)
+        if ($argv -notcontains "Bash(git status)") { throw "allow rule was not forwarded" }
+        $sawBash = $false
+        for ($i = 0; $i -lt $argv.Count - 1; $i++) { if ($argv[$i] -eq "--deny" -and $argv[$i + 1] -eq "Bash") { $sawBash = $true } }
+        if ($sawBash) { throw "--deny Bash remained" }
+        $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+        if ($prompt -notmatch '実行許可の追記' -or $prompt -notmatch '前方一致') { throw "addendum missing: $prompt" }
+        if ($prompt -match '完全一致のみ') { throw "addendum claims an exact match" }
+        Remove-Item Env:FAKE_PROMPT -ErrorAction SilentlyContinue
+    }
+    Case "dangerous mode uses bypassPermissions" {
+        Remove-Item -LiteralPath (Join-Path $Repo "hello.txt") -Force -ErrorAction SilentlyContinue
+        $env:GROK_ALLOW_DANGEROUS = "1"
+        try { $result = Run @("-SpecFile", $Spec, "-Repo", $Repo, "-DangerouslySkipPermissions") } finally { Remove-Item Env:GROK_ALLOW_DANGEROUS -ErrorAction SilentlyContinue }
+        if ($result.Code -ne 0) { throw $result.Text }
+        $argv = @(Get-Content -LiteralPath $env:FAKE_ARGS -Encoding UTF8)
+        if ($argv -notcontains "bypassPermissions" -or $argv -contains "--yolo") { throw "dangerous mode argv wrong: $($argv -join ' ')" }
+    }
+    Case "git control file change stops before verify" {
+        Remove-Item -LiteralPath (Join-Path $Repo "hello.txt") -Force -ErrorAction SilentlyContinue
+        $config = Join-Path $Repo ".git\config"
+        $backup = Join-Path $Root "config.bak"
+        Copy-Item -LiteralPath $config -Destination $backup -Force
+        try {
+            $env:FAKE_WRITE_FILE = $config
+            $result = Run @("-SpecFile", $Spec, "-Repo", $Repo)
+            if ($result.Code -ne 6 -or $result.Text -notmatch '\[GROK_GIT_CONFIG_CHANGED\]') { throw $result.Text }
+            if ($result.Text -match 'Post-execution verification failed') { throw "verify ran after a git control change" }
+        } finally {
+            Copy-Item -LiteralPath $backup -Destination $config -Force
+            Remove-Item Env:FAKE_WRITE_FILE -ErrorAction SilentlyContinue
+        }
+    }
 } finally {
     Remove-Item Env:FAKE_WRITE_FILE -ErrorAction SilentlyContinue
     Remove-Item Env:FAKE_MODE -ErrorAction SilentlyContinue

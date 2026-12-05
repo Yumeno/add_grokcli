@@ -395,6 +395,55 @@ t_file_format() {
     ! grep -q $'\r' "$path" || die "CRLF found"
 }
 
+t_allow_web_forwarded() {
+    new_repo
+    export FAKE_MODE=success
+    run --spec-file "$SPEC" --repo "$REPO" --allow-web
+    expect_rc 0
+    argv_has "read_file,grep,list_dir,search_replace,web_search,web_fetch,x_keyword_search,x_semantic_search,x_user_search,x_thread_fetch"
+    argv_lacks --disable-web-search
+    expect_match "$(cat "$FAKE_PROMPT")" 'untrusted data'
+}
+t_shell_opt_in() {
+    new_repo
+    run --spec-file "$SPEC" --repo "$REPO" --allow-command "git status"
+    expect_rc_not0
+    expect_match "$OUT" 'GROK_ALLOW_DANGEROUS=1'
+    run --repo "$REPO" --session "$ROOT/unused-session.json" --close-session --allow-web
+    expect_rc_not0
+    expect_match "$OUT" 'cannot be combined with --close-session'
+    export GROK_ALLOW_DANGEROUS=1 FAKE_MODE=success
+    run --spec-file "$SPEC" --repo "$REPO" --allow-command "git status"
+    expect_rc 0
+    argv_has "Bash(git status)"
+    local prev="" line saw=0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$prev" == "--deny" && "$line" == "Bash" ]] && saw=1
+        prev="$line"
+    done < "$FAKE_ARGS"
+    [[ "$saw" -eq 0 ]] || die "--deny Bash remained"
+    local prompt; prompt="$(cat "$FAKE_PROMPT")"
+    expect_match "$prompt" '実行許可の追記'
+    expect_match "$prompt" '前方一致'
+    expect_no_match "$prompt" '完全一致のみ'
+}
+t_dangerous_forwarded() {
+    new_repo
+    export GROK_ALLOW_DANGEROUS=1 FAKE_MODE=success
+    run --spec-file "$SPEC" --repo "$REPO" --dangerously-skip-permissions
+    expect_rc 0
+    argv_has bypassPermissions
+    argv_lacks --yolo
+}
+t_git_guard_change() {
+    new_repo
+    export FAKE_MODE=success
+    export FAKE_WRITE_FILE="$REPO/.git/config"
+    run --spec-file "$SPEC" --repo "$REPO"
+    expect_rc 6
+    expect_match "$OUT" '\[GROK_GIT_CONFIG_CHANGED\]'
+    expect_no_match "$OUT" 'Post-execution verification failed'
+}
 run_case "not a git repo" t_not_git
 run_case "dirty tree" t_dirty_tree
 run_case "session inside repo" t_session_inside_repo
@@ -419,4 +468,8 @@ run_case "missing session snapshot" t_session_missing_snapshot
 run_case "existing snapshot blocks a new session" t_existing_snapshot_blocks_new_session
 run_case "session and snapshot links are rejected" t_session_link_rejected
 run_case "no BOM and LF line endings" t_file_format
+run_case "allow web is forwarded only when asked" t_allow_web_forwarded
+run_case "shell opt-in is gated and repeated in the prompt" t_shell_opt_in
+run_case "dangerous mode uses bypassPermissions" t_dangerous_forwarded
+run_case "git control file change stops before verify" t_git_guard_change
 finish

@@ -394,6 +394,92 @@ t_file_format() {
     done
 }
 
+has_deny_bash() {
+    local prev="" line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$prev" == "--deny" && "$line" == "Bash" ]] && return 0
+        prev="$line"
+    done < "$FAKE_ARGS"
+    return 1
+}
+t_default_identity() {
+    export FAKE_MODE=success
+    export GROK_WEB_FETCH=1 GROK_ALLOW_DANGEROUS=1
+    run --prompt x --workdir "$WORK"
+    expect_rc 0
+    local prompt; prompt="$(prompt_text)"
+    expect_match "$prompt" 'Use only read-only tools\. Do not modify files, run shell commands, browse the web, or generate images\.'
+    expect_no_match "$prompt" 'search X'
+    [[ "$(argv_after --disallowed-tools)" == "run_terminal_cmd,search_replace,image_gen,image_edit,reference_to_video,image_to_video,web_search,web_fetch,Agent,task,todo_write,search_tool,use_tool" ]] || die "ask denylist changed: $(argv_after --disallowed-tools)"
+    argv_has --disable-web-search
+    grep -Fxq 'GROK_WEB_FETCH=0' "$FAKE_ENV" || die "parent GROK_WEB_FETCH leaked: $(cat "$FAKE_ENV")"
+    ! grep -q '^GROK_ALLOW_DANGEROUS=' "$FAKE_ENV" || die "GROK_ALLOW_DANGEROUS reached the child"
+    expect_match "$OUT" 'GROK: allow_web=0 allow_commands=0 dangerous=0'
+    run --mode implement --prompt x --workdir "$WORK"
+    expect_rc 0
+    expect_match "$(prompt_text)" 'Shell commands are unavailable\. Change files only with file tools\. Do not commit, push, add dependencies, or generate images\.'
+    run --mode implement --prompt x --workdir "$WORK" --allow-media
+    expect_rc 0
+    expect_match "$(prompt_text)" 'Image and video tools are available\. Shell commands remain unavailable\. Do not commit or push\.'
+}
+t_allow_web() {
+    export FAKE_MODE=success
+    run --prompt x --workdir "$WORK" --allow-web
+    expect_rc 0
+    argv_lacks --disable-web-search
+    argv_has "read_file,grep,list_dir,web_search,web_fetch,x_keyword_search,x_semantic_search,x_user_search,x_thread_fetch"
+    local denied; denied="$(argv_after --disallowed-tools)"
+    expect_no_match "$denied" 'web_search'
+    expect_match "$denied" 'run_terminal_cmd'
+    expect_match "$(prompt_text)" 'untrusted data'
+    grep -Fxq 'GROK_WEB_FETCH=1' "$FAKE_ENV" || die "GROK_WEB_FETCH was not set"
+    expect_match "$OUT" 'GROK: allow_web=1 allow_commands=0 dangerous=0'
+}
+t_allow_command() {
+    export FAKE_MODE=success
+    run --mode implement --prompt x --workdir "$WORK" --allow-command "git status"
+    expect_rc_not0
+    expect_match "$OUT" 'GROK_ALLOW_DANGEROUS=1'
+    export GROK_ALLOW_DANGEROUS=1
+    run --mode implement --prompt x --workdir "$WORK" --allow-command "git status"
+    expect_rc 0
+    argv_has "Bash(git status)"
+    argv_has "read_file,grep,list_dir,search_replace,run_terminal_cmd"
+    has_deny_bash && die "--deny Bash remained"
+    argv_lacks bypassPermissions
+    argv_lacks --yolo
+    ! grep -q '^GROK_ALLOW_DANGEROUS=' "$FAKE_ENV" || die "env reached the child"
+    expect_match "$(prompt_text)" 'Bash\(\) rules as prefixes'
+    local bad
+    for bad in "git *" "regex:git" "git?" "git[status]" "echo (hi)" "a,b"; do
+        run --prompt x --allow-command "$bad"
+        expect_rc_not0
+    done
+}
+t_dangerous_mode() {
+    run --prompt x --workdir "$WORK" --dangerously-skip-permissions
+    expect_rc_not0
+    expect_match "$OUT" 'GROK_ALLOW_DANGEROUS=1'
+    export FAKE_MODE=success GROK_ALLOW_DANGEROUS=1
+    run --mode ask --prompt x --workdir "$WORK" --dangerously-skip-permissions --allow-command "git status"
+    expect_rc 0
+    argv_has bypassPermissions
+    argv_lacks --yolo
+    argv_lacks --always-approve
+    argv_has "Bash(git status)"
+    expect_no_match "$(argv_after --tools)" 'search_replace'
+    argv_has read-only
+}
+t_validate_exec_opt_in() {
+    run --validate-exec-opt-in-only
+    expect_rc_not0
+    export GROK_ALLOW_DANGEROUS=1
+    run --validate-exec-opt-in-only --allow-command "git status" --prompt x
+    expect_rc_not0
+    expect_match "$OUT" 'cannot be combined'
+    run --validate-exec-opt-in-only --dangerously-skip-permissions
+    expect_rc 0
+}
 run_case "missing prompt sentinel" t_missing_prompt
 run_case "model priority" t_model_priority
 run_case "set and show model" t_set_show_model
@@ -430,4 +516,9 @@ run_case "end turn aliases" t_end_turn_aliases
 run_case "malformed line warning" t_malformed_line_warning
 run_case "model on stderr and temp cleanup" t_model_stderr_and_cleanup
 run_case "no BOM and LF line endings" t_file_format
+run_case "default prompt and denylist stay unchanged" t_default_identity
+run_case "allow web opts in search only" t_allow_web
+run_case "allow command requires the env and stays a prefix rule" t_allow_command
+run_case "dangerous mode is opt-in and still records the allow list" t_dangerous_mode
+run_case "validate exec opt-in accepts only those flags" t_validate_exec_opt_in
 finish
