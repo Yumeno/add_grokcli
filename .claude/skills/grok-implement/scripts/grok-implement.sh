@@ -914,7 +914,7 @@ def git_guard_state(repo_root, known_hooks_paths=()):
         raise RuntimeError(".git is a link to a directory (symbolic link or junction), which the guard cannot follow: %s" % dot)
     if not os.path.isdir(dot):
         _add_file_entry(state, dot + " (gitdir file)", dot)
-        text = open(dot, "rb").read().decode("utf-8", "replace")
+        text = _read_bytes(dot).decode("utf-8", "replace")   # regular file only: a FIFO here would block for ever
         match = re.search(r"(?m)^gitdir:\s*(.+?)\s*$", text)
         if not match:
             raise RuntimeError(".git file has no gitdir line")
@@ -925,7 +925,7 @@ def git_guard_state(repo_root, known_hooks_paths=()):
     common_file = os.path.join(git_dir, "commondir")
     if os.path.lexists(common_file):
         _add_file_entry(state, common_file, common_file)
-        common_text = open(common_file, "rb").read().decode("utf-8", "replace").strip()
+        common_text = _read_bytes(common_file).decode("utf-8", "replace").strip()
         if not common_text:
             raise RuntimeError("commondir is empty: %s" % common_file)
         common = _resolve_dir(git_dir, common_text)
