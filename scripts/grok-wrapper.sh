@@ -560,12 +560,27 @@ tool_names = {}
 valid = False
 malformed = 0
 first_malformed = ""
+def read_stderr():
+    err.seek(0)
+    return err.read().decode("utf-8", "replace")
+def warn_sandbox(text):
+    for sandbox_line in text.splitlines():
+        if "sandbox could not be applied" in sandbox_line.lower():
+            profile = cmd[cmd.index("--sandbox") + 1] if "--sandbox" in cmd[:-1] else "unknown"
+            sys.stderr.write(f"GROK: warning=sandbox_not_enforced profile={profile} ({sandbox_line.strip()[:400]})\n")
+            break
+def timeout_fail():
+    kill_tree()
+    try:
+        warn_sandbox(read_stderr())
+    except Exception:
+        pass
+    fail(2, f"grok timed out after {timeout}s")
 deadline = time.monotonic() + timeout
 while True:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        kill_tree()
-        fail(2, f"grok timed out after {timeout}s")
+        timeout_fail()
     try:
         raw = lines.get(timeout=min(remaining, 1))
     except queue.Empty:
@@ -634,17 +649,11 @@ while True:
 try:
     proc.wait(timeout=max(0.1, deadline - time.monotonic()))
 except subprocess.TimeoutExpired:
-    kill_tree()
-    fail(2, f"grok timed out after {timeout}s")
-err.seek(0)
-stderr = err.read().decode("utf-8", "replace")
+    timeout_fail()
+stderr = read_stderr()
 if malformed:
     sys.stderr.write(f"GROK: warning={malformed} non-JSON line(s) ignored; first: {first_malformed}\n")
-for sandbox_line in stderr.splitlines():
-    if "sandbox could not be applied" in sandbox_line.lower():
-        profile = cmd[cmd.index("--sandbox") + 1] if "--sandbox" in cmd[:-1] else "unknown"
-        sys.stderr.write(f"GROK: warning=sandbox_not_enforced profile={profile} ({sandbox_line.strip()[:400]})\n")
-        break
+warn_sandbox(stderr)
 denied_text = ", ".join(denied)
 if proc.returncode:
     fail(proc.returncode, f"grok exited with status {proc.returncode}. {stderr.strip()}")

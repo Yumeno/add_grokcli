@@ -146,6 +146,14 @@ t_allow_media_and_mcp_passthrough() {
     expect_match "$(disallowed)" 'search_tool'
     expect_match "$(disallowed)" 'use_tool'
 }
+t_sandbox_warning_through_implement() {
+    new_repo
+    export FAKE_GROK_SANDBOX_WARN=1
+    run --spec-file "$SPEC" --repo "$REPO"
+    unset FAKE_GROK_SANDBOX_WARN
+    expect_rc 0
+    expect_match "$OUT" 'GROK: warning=sandbox_not_enforced profile=workspace'
+}
 t_attachment_passthrough() {
     new_repo
     printf '\x89PNG\r\n\x1a\n' > "$ROOT/shot.png"
@@ -453,6 +461,7 @@ run_case "media spec enables imagine" t_media_spec_enables_imagine
 run_case "body words do not enable imagine" t_body_words_do_not_enable
 run_case "operation line must be a whole line" t_operation_line_whole
 run_case "allow media override and allow mcp passthrough" t_allow_media_and_mcp_passthrough
+run_case "sandbox warning is surfaced through implement" t_sandbox_warning_through_implement
 run_case "attachments pass through to the wrapper" t_attachment_passthrough
 run_case "delegate and continue" t_delegate_and_continue
 run_case "adopt-changes adds outside changes to the session" t_adopt_changes

@@ -299,9 +299,17 @@ t_sandbox_warning() {
     expect_rc 0
     expect_match "$OUT" 'fake response'
     expect_match "$OUT" 'GROK: warning=sandbox_not_enforced profile=read-only \(warning: sandbox could not be applied'
-    local count
+    local count stdout_warn stdout_base stderr_warn
     count="$(printf '%s\n' "$OUT" | grep -c 'warning=sandbox_not_enforced')"
     [[ "$count" -eq 1 ]] || die "not exactly once ($count): $OUT"
+    # stdout and stderr checked separately: stdout must equal the no-warning run, stderr carries the warning once.
+    stdout_warn="$(bash "$WRAPPER" --prompt x --workdir "$WORK" 2>"$ROOT/stderr-warn.txt")"
+    stderr_warn="$(cat "$ROOT/stderr-warn.txt")"
+    stdout_base="$(FAKE_GROK_SANDBOX_WARN= bash "$WRAPPER" --prompt x --workdir "$WORK" 2>/dev/null)"
+    [[ "$stdout_warn" == "$stdout_base" && "$stdout_warn" == *"fake response"* ]] || die "stdout differs: [$stdout_warn] vs [$stdout_base]"
+    expect_no_match "$stdout_warn" 'sandbox'
+    count="$(printf '%s\n' "$stderr_warn" | grep -c 'warning=sandbox_not_enforced')"
+    [[ "$count" -eq 1 ]] || die "stderr not exactly once ($count): $stderr_warn"
     run --mode implement --prompt edit --workdir "$WORK" --session-id "11111111-1111-1111-1111-111111111111"
     expect_rc 0
     expect_match "$OUT" 'GROK: warning=sandbox_not_enforced profile=workspace'
@@ -324,6 +332,16 @@ t_timeout() {
     run --prompt x --workdir "$WORK" --timeout 1
     expect_rc 2
     expect_match "$OUT" 'timed out'
+}
+t_sandbox_warning_on_timeout() {
+    export FAKE_MODE=sleep FAKE_GROK_SANDBOX_WARN=1
+    run --prompt x --workdir "$WORK" --timeout 1
+    expect_rc 2
+    expect_match "$OUT" 'timed out'
+    expect_match "$OUT" 'GROK: warning=sandbox_not_enforced profile=read-only'
+    local count
+    count="$(printf '%s\n' "$OUT" | grep -c 'warning=sandbox_not_enforced')"
+    [[ "$count" -eq 1 ]] || die "not exactly once ($count): $OUT"
 }
 t_tool_and_denied() {
     export FAKE_MODE=tool
@@ -534,6 +552,7 @@ run_case "sandbox warning is surfaced once without changing the result" t_sandbo
 run_case "sandbox warning is also surfaced when grok fails" t_sandbox_warning_on_failure
 run_case "no sandbox warning without the grok warning" t_no_sandbox_warning
 run_case "timeout" t_timeout
+run_case "sandbox warning is surfaced on timeout with exit code 2" t_sandbox_warning_on_timeout
 run_case "tool on stderr and denied" t_tool_and_denied
 run_case "policy denial is reported with its reason and the answer succeeds" t_policy_denied
 run_case "plain failed update is not a denial and shows its reason" t_failed_plain

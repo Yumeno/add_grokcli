@@ -47,9 +47,9 @@ add_antigravitycli の更新（agy 1.5.x への追従、#31 / #32 / #34）を参
 
 Windows の Grok 1.0.104 は `--sandbox read-only` を渡しても適用できず、stderr に `warning: sandbox could not be applied: ... The 'read-only' profile is not in effect.` を出す。wrapper は stderr を失敗時の tail 表示にしか使わず、利用者に見せていなかった。質問モードが read-only で守られていると誤解し得る。
 
-- wrapper(ps1 / sh)が警告を検出したら、stderr に `GROK: warning=sandbox_not_enforced profile=<read-only|workspace> (<警告の1行目>)` を1回出す。成否、終了コード、stdout は変えない。ask と implement の両方、成功時と失敗時の両方で出る。
+- wrapper(ps1 / sh)が警告を検出したら、stderr に `GROK: warning=sandbox_not_enforced profile=<read-only|workspace> (<警告の1行目>)` を1回出す。成否、終了コード、stdout は変えない。ask と implement の両方、成功時、失敗時、タイムアウト時(終了コード 2)のいずれでも出る。検出と出力は共通関数に切り出し、通常経路と全タイムアウト経路から呼ぶ。ps1 のタイムアウト時は、プロセス木の kill 後の stderr 回収に 1 秒の上限があり(孫プロセスがパイプを握り続けても Fail を遅らせない)、間に合わなければ警告は出ない(この「1 秒で打ち切る」挙動は、孫プロセスがパイプを握る状況を再現する偽 grok が無いため、テストでは検証していない。Codex の再レビューで Minor として指摘された)。sh は stderr を一時ファイルに出しているので kill 後にそのファイルを読む。
 - 質問モードの制限は `--tools`、`--permission-mode`、deny ルールで保たれ、sandbox には依存しない。dangerous では Windows では書き込みが通る。この旨を README と ask-grok の SKILL.md に書いた。
-- 偽 grok に `FAKE_GROK_SANDBOX_WARN` を足し、test-wrapper に 3 件、test-implement に 1 件追加した。実 Grok(Windows)でも警告の表示を確認した。
+- 偽 grok に `FAKE_GROK_SANDBOX_WARN` を足し、test-wrapper に ps1 / sh それぞれ 4 件(成功時、失敗時、警告なし、タイムアウト時)、test-implement に ps1 / sh それぞれ 1 件(implement 経由)追加した。成功時のケースは stdout が警告なしの場合と同一であることと、stderr に警告がちょうど 1 回出ることを分離して検証する。実 Grok(Windows)でも警告の表示を確認した。
 - Linux の Grok には警告が出ず、sandbox が実際に効く。
 
 ### 記憶機能(cross-session memory)
@@ -69,3 +69,15 @@ Windows の Grok 1.0.104 は `--sandbox read-only` を渡しても適用でき�
 ## テスト
 
 PowerShell: test-wrapper 37、test-implement 16、test-artifact 4、test-verify 15、test-skill-bundles OK。
+
+## Codex レビュー
+
+sandbox 警告の修正(コミット 1ef2f3b)を、Codex(gpt-5.6-sol、読み取り専用、リポジトリを `-Cd` で参照)でレビューした。
+
+| 回 | 結果 | 対応 |
+|---|---|---|
+| 1 | Critical 0 / Major 1 / Minor 3 / Nit 1 | Major: タイムアウト経路で警告が出ない(README の「失敗時にも出る」が過大)。→ 検出を共通関数に切り出し、ps1 2 か所・sh 2 か所のタイムアウト経路からも呼ぶ。Minor: テストの stdout / stderr 分離、bash の implement 経由、タイムアウト併用のケースを追加。Nit: 件数の書き方を直した。 |
+| 2 | Critical 0 / Major 0 / Minor 1 / Nit 1 | Minor: ps1 の「1 秒上限」を直接検証するテストが無い → 孫プロセスを残す偽 grok が要るため今回は見送り、未検証と明記した。Nit: test-implement.sh が `FAKE_GROK_SANDBOX_WARN` を unset せず後続ケースに残していた → 直した。 |
+
+- 1 回目の Codex 呼び出しは、既定のタイムアウト(120 秒)で終了コード 2 になった。Codex がリポジトリ外の別スキルのファイルまで読みに行ったため。`-Timeout 900` と「リポジトリ内の scripts/ 配下だけを見る」指定で再実行して、結果が返った。
+- WSL の bash 版テストは、wrapper 44/45、implement 28/29。落ちた各 1 件(`media formats, manifest and cleanup`、`lock file content during a run`)は、変更前の HEAD でも同じ失敗をすることを別の作業ツリーで確認した(WSL で `/tmp` の `.sh` に実行権限が付かないため)。

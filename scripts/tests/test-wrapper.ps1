@@ -24,7 +24,7 @@ function Run([string[]]$Arguments) {
     $stdout = if (Test-Path -LiteralPath $outFile) { [IO.File]::ReadAllText($outFile) } else { "" }
     $stderr = if (Test-Path -LiteralPath $errFile) { [IO.File]::ReadAllText($errFile) } else { "" }
     Remove-Item -LiteralPath $outFile, $errFile -ErrorAction SilentlyContinue
-    return @{ Code = $process.ExitCode; Text = ($stdout + "`n" + $stderr) }
+    return @{ Code = $process.ExitCode; Text = ($stdout + "`n" + $stderr); Stdout = $stdout; Stderr = $stderr }
 }
 function Case([string]$Name, [scriptblock]$Body) {
     try { & $Body; $script:passed++; Write-Host "PASS $Name" }
@@ -223,9 +223,15 @@ try {
     Case "sandbox warning is surfaced once without changing the result" {
         $env:FAKE_MODE = "success"
         $env:FAKE_GROK_SANDBOX_WARN = "1"
+        $baseline = $null
         $result = Run @("-Prompt", "x", "-WorkDir", $Work)
         Remove-Item Env:FAKE_GROK_SANDBOX_WARN -ErrorAction SilentlyContinue
+        $baseline = Run @("-Prompt", "x", "-WorkDir", $Work)
+        $env:FAKE_GROK_SANDBOX_WARN = "1"
         if ($result.Code -ne 0 -or $result.Text -notmatch 'fake response') { throw "exit $($result.Code): $($result.Text)" }
+        if ($result.Stdout -notmatch 'fake response' -or $result.Stdout -ne $baseline.Stdout) { throw "stdout differs from the no-warning run: [$($result.Stdout)] vs [$($baseline.Stdout)]" }
+        if ($result.Stdout -match 'sandbox') { throw "warning leaked to stdout: $($result.Stdout)" }
+        if (([regex]::Matches($result.Stderr, 'warning=sandbox_not_enforced')).Count -ne 1) { throw "stderr not exactly once: $($result.Stderr)" }
         if ($result.Text -notmatch 'GROK: warning=sandbox_not_enforced profile=read-only \(warning: sandbox could not be applied') { throw $result.Text }
         if (([regex]::Matches($result.Text, 'warning=sandbox_not_enforced')).Count -ne 1) { throw "not exactly once: $($result.Text)" }
         $env:FAKE_GROK_SANDBOX_WARN = "1"
@@ -250,6 +256,14 @@ try {
         $env:FAKE_MODE = "sleep"
         $result = Run @("-Prompt", "x", "-WorkDir", $Work, "-Timeout", "1")
         if ($result.Code -ne 2 -or $result.Text -notmatch 'timed out') { throw $result.Text }
+    }
+    Case "sandbox warning is surfaced on timeout with exit code 2" {
+        $env:FAKE_MODE = "sleep"
+        $env:FAKE_GROK_SANDBOX_WARN = "1"
+        $result = Run @("-Prompt", "x", "-WorkDir", $Work, "-Timeout", "1")
+        Remove-Item Env:FAKE_GROK_SANDBOX_WARN -ErrorAction SilentlyContinue
+        if ($result.Code -ne 2 -or $result.Text -notmatch 'timed out') { throw "exit $($result.Code): $($result.Text)" }
+        if (([regex]::Matches($result.Stderr, 'warning=sandbox_not_enforced profile=read-only')).Count -ne 1) { throw "not exactly once: $($result.Stderr)" }
     }
     Case "tool on stderr and denied" {
         $env:FAKE_MODE = "tool"

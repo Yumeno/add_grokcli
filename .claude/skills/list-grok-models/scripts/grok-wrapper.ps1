@@ -428,6 +428,22 @@ function Get-StderrTail([string]$Stderr) {
     return "`ngrok stderr (tail):`n" + ($truncated -join "`n")
 }
 
+function Write-SandboxWarning([string]$Stderr, [string]$ProfileName) {
+    $warnLine = ($Stderr -split "\r?\n" | Where-Object { $_ -match '(?i)sandbox could not be applied' } | Select-Object -First 1)
+    if ($warnLine) {
+        $warnText = ([string]$warnLine).Trim()
+        if ($warnText.Length -gt 400) { $warnText = $warnText.Substring(0, 400) }
+        [Console]::Error.WriteLine("GROK: warning=sandbox_not_enforced profile=$ProfileName ($warnText)")
+    }
+}
+
+# Timeout path: grandchildren may keep the stderr pipe open after the tree kill, so wait only briefly.
+function Write-SandboxWarningAfterKill($Task, [string]$ProfileName) {
+    try {
+        if ($Task.Wait(1000)) { Write-SandboxWarning ([string]$Task.Result) $ProfileName }
+    } catch { }
+}
+
 try {
     $info.StandardOutputEncoding = New-Object Text.UTF8Encoding($false)
     $info.StandardErrorEncoding = New-Object Text.UTF8Encoding($false)
@@ -520,23 +536,20 @@ try {
     if ($timedOut) {
         & taskkill /T /F /PID $process.Id 2>$null | Out-Null
         $process.WaitForExit()
+        Write-SandboxWarningAfterKill $stderrTask $sandbox
         Fail 2 "grok timed out after ${Timeout}s"
     }
     $remainingMs = [int]([Math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalMilliseconds))
     if (-not $process.WaitForExit($remainingMs)) {
         & taskkill /T /F /PID $process.Id 2>$null | Out-Null
         $process.WaitForExit()
+        Write-SandboxWarningAfterKill $stderrTask $sandbox
         Fail 2 "grok timed out after ${Timeout}s"
     }
     $stderr = ""
     try { $stderr = [string]$stderrTask.Result } catch { $stderr = "" }
     if ($malformedCount -gt 0) { [Console]::Error.WriteLine("GROK: warning=$malformedCount non-JSON line(s) ignored; first: $firstMalformed") }
-    $sandboxWarnLine = ($stderr -split "\r?\n" | Where-Object { $_ -match '(?i)sandbox could not be applied' } | Select-Object -First 1)
-    if ($sandboxWarnLine) {
-        $sandboxWarnText = ([string]$sandboxWarnLine).Trim()
-        if ($sandboxWarnText.Length -gt 400) { $sandboxWarnText = $sandboxWarnText.Substring(0, 400) }
-        [Console]::Error.WriteLine("GROK: warning=sandbox_not_enforced profile=$sandbox ($sandboxWarnText)")
-    }
+    Write-SandboxWarning $stderr $sandbox
     $deniedText = $denied -join ", "
     if ($process.ExitCode -ne 0) { Fail $process.ExitCode "grok exited with status $($process.ExitCode). $($stderr.Trim())" }
     if (-not $anyValidEvent) { Fail 1 "grok returned unparseable or empty output.$(Get-StderrTail $stderr)" }
