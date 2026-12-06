@@ -16,7 +16,7 @@ export FAKE_PROMPT="$ROOT/prompt.txt"
 export FAKE_CWD="$ROOT/cwd.txt"
 export FAKE_ENV="$ROOT/env.txt"
 export TMPDIR="$ROOT/tmp"
-unset GROK_WRAPPER_MODEL FAKE_MODE FAKE_STOP FAKE_STDERR FAKE_WRITE_FILE
+unset GROK_WRAPPER_MODEL FAKE_MODE FAKE_STOP FAKE_STDERR FAKE_WRITE_FILE FAKE_GROK_SANDBOX_WARN
 
 run() {
     OUT="$(bash "$WRAPPER" "$@" 2>&1)"
@@ -293,11 +293,55 @@ t_exit_code_preserved() {
     expect_rc 7
     expect_match "$OUT" 'fake failure'
 }
+t_sandbox_warning() {
+    export FAKE_MODE=success FAKE_GROK_SANDBOX_WARN=1
+    run --prompt x --workdir "$WORK"
+    expect_rc 0
+    expect_match "$OUT" 'fake response'
+    expect_match "$OUT" 'GROK: warning=sandbox_not_enforced profile=read-only \(warning: sandbox could not be applied'
+    local count stdout_warn stdout_base stderr_warn
+    count="$(printf '%s\n' "$OUT" | grep -c 'warning=sandbox_not_enforced')"
+    [[ "$count" -eq 1 ]] || die "not exactly once ($count): $OUT"
+    # stdout and stderr checked separately: stdout must equal the no-warning run, stderr carries the warning once.
+    stdout_warn="$(bash "$WRAPPER" --prompt x --workdir "$WORK" 2>"$ROOT/stderr-warn.txt")"
+    stderr_warn="$(cat "$ROOT/stderr-warn.txt")"
+    stdout_base="$(FAKE_GROK_SANDBOX_WARN= bash "$WRAPPER" --prompt x --workdir "$WORK" 2>/dev/null)"
+    [[ "$stdout_warn" == "$stdout_base" && "$stdout_warn" == *"fake response"* ]] || die "stdout differs: [$stdout_warn] vs [$stdout_base]"
+    expect_no_match "$stdout_warn" 'sandbox'
+    count="$(printf '%s\n' "$stderr_warn" | grep -c 'warning=sandbox_not_enforced')"
+    [[ "$count" -eq 1 ]] || die "stderr not exactly once ($count): $stderr_warn"
+    run --mode implement --prompt edit --workdir "$WORK" --session-id "11111111-1111-1111-1111-111111111111"
+    expect_rc 0
+    expect_match "$OUT" 'GROK: warning=sandbox_not_enforced profile=workspace'
+}
+t_sandbox_warning_on_failure() {
+    export FAKE_MODE=fail FAKE_GROK_SANDBOX_WARN=1
+    run --prompt x --workdir "$WORK"
+    expect_rc 7
+    expect_match "$OUT" 'GROK: warning=sandbox_not_enforced profile=read-only'
+}
+t_no_sandbox_warning() {
+    export FAKE_MODE=success
+    unset FAKE_GROK_SANDBOX_WARN
+    run --prompt x --workdir "$WORK"
+    expect_rc 0
+    expect_no_match "$OUT" 'sandbox_not_enforced'
+}
 t_timeout() {
     export FAKE_MODE=sleep
     run --prompt x --workdir "$WORK" --timeout 1
     expect_rc 2
     expect_match "$OUT" 'timed out'
+}
+t_sandbox_warning_on_timeout() {
+    export FAKE_MODE=sleep FAKE_GROK_SANDBOX_WARN=1
+    run --prompt x --workdir "$WORK" --timeout 1
+    expect_rc 2
+    expect_match "$OUT" 'timed out'
+    expect_match "$OUT" 'GROK: warning=sandbox_not_enforced profile=read-only'
+    local count
+    count="$(printf '%s\n' "$OUT" | grep -c 'warning=sandbox_not_enforced')"
+    [[ "$count" -eq 1 ]] || die "not exactly once ($count): $OUT"
 }
 t_tool_and_denied() {
     export FAKE_MODE=tool
@@ -394,6 +438,364 @@ t_file_format() {
     done
 }
 
+has_deny_bash() {
+    local prev="" line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$prev" == "--deny" && "$line" == "Bash" ]] && return 0
+        prev="$line"
+    done < "$FAKE_ARGS"
+    return 1
+}
+t_default_identity() {
+    export FAKE_MODE=success
+    export GROK_WEB_FETCH=1 GROK_ALLOW_DANGEROUS=1
+    run --prompt x --workdir "$WORK"
+    expect_rc 0
+    local prompt; prompt="$(prompt_text)"
+    expect_match "$prompt" 'Use only read-only tools\. Do not modify files, run shell commands, browse the web, or generate images\.'
+    expect_no_match "$prompt" 'search X'
+    [[ "$(argv_after --disallowed-tools)" == "run_terminal_cmd,search_replace,image_gen,image_edit,reference_to_video,image_to_video,web_search,web_fetch,Agent,task,todo_write,search_tool,use_tool" ]] || die "ask denylist changed: $(argv_after --disallowed-tools)"
+    argv_has --disable-web-search
+    grep -Fxq 'GROK_WEB_FETCH=0' "$FAKE_ENV" || die "parent GROK_WEB_FETCH leaked: $(cat "$FAKE_ENV")"
+    ! grep -q '^GROK_ALLOW_DANGEROUS=' "$FAKE_ENV" || die "GROK_ALLOW_DANGEROUS reached the child"
+    expect_match "$OUT" 'GROK: allow_web=0 allow_commands=0 dangerous=0'
+    run --mode implement --prompt x --workdir "$WORK"
+    expect_rc 0
+    expect_match "$(prompt_text)" 'Shell commands are unavailable\. Change files only with file tools\. Do not commit, push, add dependencies, or generate images\.'
+    run --mode implement --prompt x --workdir "$WORK" --allow-media
+    expect_rc 0
+    expect_match "$(prompt_text)" 'Image and video tools are available\. Shell commands remain unavailable\. Do not commit or push\.'
+}
+t_allow_web() {
+    export FAKE_MODE=success
+    run --prompt x --workdir "$WORK" --allow-web
+    expect_rc 0
+    argv_lacks --disable-web-search
+    argv_has "read_file,grep,list_dir,web_search,web_fetch,x_keyword_search,x_semantic_search,x_user_search,x_thread_fetch"
+    local denied; denied="$(argv_after --disallowed-tools)"
+    expect_no_match "$denied" 'web_search'
+    expect_match "$denied" 'run_terminal_cmd'
+    expect_match "$(prompt_text)" 'untrusted data'
+    grep -Fxq 'GROK_WEB_FETCH=1' "$FAKE_ENV" || die "GROK_WEB_FETCH was not set"
+    expect_match "$OUT" 'GROK: allow_web=1 allow_commands=0 dangerous=0'
+}
+t_allow_command() {
+    export FAKE_MODE=success
+    run --mode implement --prompt x --workdir "$WORK" --allow-command "git status"
+    expect_rc_not0
+    expect_match "$OUT" 'GROK_ALLOW_DANGEROUS=1'
+    export GROK_ALLOW_DANGEROUS=1
+    run --mode implement --prompt x --workdir "$WORK" --allow-command "git status"
+    expect_rc 0
+    argv_has "Bash(git status)"
+    argv_has "read_file,grep,list_dir,search_replace,run_terminal_cmd"
+    has_deny_bash && die "--deny Bash remained"
+    argv_lacks bypassPermissions
+    argv_lacks --yolo
+    ! grep -q '^GROK_ALLOW_DANGEROUS=' "$FAKE_ENV" || die "env reached the child"
+    expect_match "$(prompt_text)" 'matches one of them exactly \(ignoring leading whitespace\) is allowed by policy'
+    expect_no_match "$(prompt_text)" 'prefix'
+    local expected got
+    expected='Bash([!g]*)
+Bash(g[!i]*)
+Bash([g])
+Bash(gi[!t]*)
+Bash(g[i])
+Bash(git[! ]*)
+Bash(gi[t])
+Bash(git [!s]*)
+Bash(git[ ])
+Bash(git s[!t]*)
+Bash(git [s])
+Bash(git st[!a]*)
+Bash(git s[t])
+Bash(git sta[!t]*)
+Bash(git st[a])
+Bash(git stat[!u]*)
+Bash(git sta[t])
+Bash(git statu[!s]*)
+Bash(git stat[u])
+Bash(git status?*)'
+    got="$(deny_bash_rules | LC_ALL=C sort)"
+    [[ "$got" == "$(printf '%s\n' "$expected" | LC_ALL=C sort)" ]] || die "deny set differs: $got"
+    local bad
+    for bad in "git *" "regex:git" "git?" "git[status]" "echo (hi)" "a,b"; do
+        run --prompt x --allow-command "$bad"
+        expect_rc_not0
+    done
+}
+# Values after --deny that are Bash(...) rules, one per line.
+deny_bash_rules() {
+    local prev="" line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$prev" == "--deny" && "$line" == 'Bash('* ]]; then printf '%s\n' "$line"; fi
+        prev="$line"
+    done < "$FAKE_ARGS"
+}
+write_allow_file() { printf '%s\n' "$@" > "$ROOT/allow-list.txt"; }
+# Checks the Bash() deny rules the wrapper passed (read from $FAKE_ARGS) against the allowed commands in "$@", using a
+# small glob matcher: '*' any string, '?' any one character, '[abc]' one of them, '[!abc]' any one character except them.
+closed_list_check() {
+    local out
+    out="$(python3 - "$FAKE_ARGS" "$@" <<'PY' 2>&1
+import sys
+from functools import lru_cache
+args_file, allowed = sys.argv[1], sys.argv[2:]
+lines = open(args_file, encoding="utf-8").read().split("\n")
+rules = [lines[i + 1] for i in range(len(lines) - 1) if lines[i] == "--deny" and lines[i + 1].startswith("Bash(")]
+allows = [lines[i + 1] for i in range(len(lines) - 1) if lines[i] == "--allow"]
+for cmd in allowed:
+    if "Bash(%s)" % cmd not in allows:
+        raise SystemExit("allow rule missing for %r" % cmd)
+def tokens(pat):
+    toks, i = [], 0
+    while i < len(pat):
+        if pat[i] == "[":
+            e = pat.index("]", i + 1)
+            toks.append(pat[i:e + 1])
+            i = e + 1
+        else:
+            toks.append(pat[i])
+            i += 1
+    return toks
+def match(pat, s):
+    toks = tokens(pat)
+    @lru_cache(None)
+    def rec(ti, si):
+        if ti == len(toks):
+            return si == len(s)
+        t = toks[ti]
+        if t == "*":
+            return rec(ti + 1, si) or (si < len(s) and rec(ti, si + 1))
+        if si >= len(s):
+            return False
+        if t == "?":
+            return rec(ti + 1, si + 1)
+        if len(t) > 1 and t[0] == "[":
+            body = t[1:-1]
+            neg = body.startswith("!")
+            if neg:
+                body = body[1:]
+            return ((s[si] in body) != neg) and rec(ti + 1, si + 1)
+        return t == s[si] and rec(ti + 1, si + 1)
+    return rec(0, 0)
+globs = [r[5:-1] for r in rules]
+for g in globs:
+    for t in tokens(g):
+        if len(t) > 1 and t[0] == "[" and "-" in t[1:-2]:
+            raise SystemExit("'-' must be last in a class (else it could read as a range): %s" % g)
+for cmd in allowed:
+    for g in globs:
+        if match(g, cmd):
+            raise SystemExit("allowed command %r matches deny rule %s" % (cmd, g))
+probes = set()
+for a in allowed:
+    for n in range(1, len(a)):
+        probes.add(a[:n])
+    for ext in ["x", " ", "-", "xyz", " --flag", " && whoami", "/", " --short"]:
+        probes.add(a + ext)
+    for i in range(len(a)):
+        for r in ["Z", "z", "0", "/", " ", "-"]:
+            if a[i] != r:
+                probes.add(a[:i] + r + a[i + 1:])
+probes.update(["whoami", "cat x", "mkdir d", "ls", "git", "git status;whoami"])
+probes -= set(allowed)
+for p in sorted(probes):
+    if not any(match(g, p) for g in globs):
+        raise SystemExit("not denied: %r (allowed: %s)" % (p, " | ".join(allowed)))
+print("checked %d probes against %d rules" % (len(probes), len(globs)))
+PY
+)" || die "closed list check failed: $out"
+}
+t_closed_list_complement() {
+    export FAKE_MODE=success GROK_ALLOW_DANGEROUS=1
+    run --mode ask --prompt x --workdir "$WORK" --allow-command "git status"
+    expect_rc 0
+    closed_list_check "git status"
+    write_allow_file "git log --oneline -n 1" "git status --short"
+    run --mode ask --prompt x --workdir "$WORK" --allow-command-file "$ROOT/allow-list.txt"
+    expect_rc 0
+    closed_list_check "git log --oneline -n 1" "git status --short"
+    write_allow_file "git status" "git status --short"
+    run --mode ask --prompt x --workdir "$WORK" --allow-command-file "$ROOT/allow-list.txt"
+    expect_rc 0
+    closed_list_check "git status" "git status --short"
+    write_allow_file "npm run build-all" "./scripts/run-tests.sh --level=2 a_b.c" "make V=1 x@y:z+w"
+    run --mode ask --prompt x --workdir "$WORK" --allow-command-file "$ROOT/allow-list.txt"
+    expect_rc 0
+    closed_list_check "npm run build-all" "./scripts/run-tests.sh --level=2 a_b.c" "make V=1 x@y:z+w"
+    # A duplicate counts once for the complement.
+    write_allow_file "git status" "git status"
+    run --mode ask --prompt x --workdir "$WORK" --allow-command-file "$ROOT/allow-list.txt"
+    expect_rc 0
+    closed_list_check "git status"
+}
+t_closed_list_fixed_and_single() {
+    export FAKE_MODE=success GROK_ALLOW_DANGEROUS=1
+    local fixed_expected got want
+    # The same literal is in test-wrapper.ps1: the two versions must build the same rules for the same input.
+    fixed_expected='
+Bash([!g]*)
+Bash([g])
+Bash(g[!i]*)
+Bash(g[i])
+Bash(gi[!t]*)
+Bash(gi[t])
+Bash(git [!ls]*)
+Bash(git [l])
+Bash(git [s])
+Bash(git l[!o]*)
+Bash(git l[o])
+Bash(git lo[!g]*)
+Bash(git lo[g])
+Bash(git log --[!o]*)
+Bash(git log --[o])
+Bash(git log --o[!n]*)
+Bash(git log --o[n])
+Bash(git log --on[!e]*)
+Bash(git log --on[e])
+Bash(git log --one[!l]*)
+Bash(git log --one[l])
+Bash(git log --onel[!i]*)
+Bash(git log --onel[i])
+Bash(git log --oneli[!n]*)
+Bash(git log --oneli[n])
+Bash(git log --onelin[!e]*)
+Bash(git log --onelin[e])
+Bash(git log --oneline -[!n]*)
+Bash(git log --oneline -[n])
+Bash(git log --oneline -n 1?*)
+Bash(git log --oneline -n [!1]*)
+Bash(git log --oneline -n[ ])
+Bash(git log --oneline -n[! ]*)
+Bash(git log --oneline [!-]*)
+Bash(git log --oneline [-])
+Bash(git log --oneline[ ])
+Bash(git log --oneline[! ]*)
+Bash(git log -[!-]*)
+Bash(git log -[-])
+Bash(git log [!-]*)
+Bash(git log [-])
+Bash(git log[ ])
+Bash(git log[! ]*)
+Bash(git s[!t]*)
+Bash(git s[t])
+Bash(git st[!a]*)
+Bash(git st[a])
+Bash(git sta[!t]*)
+Bash(git sta[t])
+Bash(git stat[!u]*)
+Bash(git stat[u])
+Bash(git statu[!s]*)
+Bash(git statu[s])
+Bash(git status --[!s]*)
+Bash(git status --[s])
+Bash(git status --s[!h]*)
+Bash(git status --s[h])
+Bash(git status --sh[!o]*)
+Bash(git status --sh[o])
+Bash(git status --sho[!r]*)
+Bash(git status --sho[r])
+Bash(git status --shor[!t]*)
+Bash(git status --short?*)
+Bash(git status -[!-]*)
+Bash(git status -[-])
+Bash(git status [!-]*)
+Bash(git status [-])
+Bash(git status[ ])
+Bash(git status[! ]*)
+Bash(git[ ])
+Bash(git[! ]*)
+'
+    fixed_expected="${fixed_expected#$'\n'}"; fixed_expected="${fixed_expected%$'\n'}"
+    write_allow_file "git log --oneline -n 1" "git status --short"
+    run --mode ask --prompt x --workdir "$WORK" --allow-command-file "$ROOT/allow-list.txt"
+    expect_rc 0
+    got="$(deny_bash_rules | LC_ALL=C sort)"
+    want="$(printf '%s\n' "$fixed_expected" | LC_ALL=C sort)"
+    [[ "$got" == "$want" ]] || die "fixed-input rules differ: $got"
+    # A one-character command: exactly two deny rules.
+    write_allow_file "x"
+    run --mode ask --prompt x --workdir "$WORK" --allow-command-file "$ROOT/allow-list.txt"
+    expect_rc 0
+    got="$(deny_bash_rules | LC_ALL=C sort)"
+    [[ "$got" == "$(printf '%s\n%s\n' 'Bash([!x]*)' 'Bash(x?*)' | LC_ALL=C sort)" ]] || die "one-character rules: $got"
+    argv_has "Bash(x)"
+}
+t_closed_list_not_built() {
+    export FAKE_MODE=success GROK_ALLOW_DANGEROUS=1
+    write_allow_file "echo 'hi' a\b \"q\""
+    run --mode ask --prompt x --workdir "$WORK" --dangerously-skip-permissions --allow-command-file "$ROOT/allow-list.txt"
+    expect_rc 0
+    [[ -z "$(deny_bash_rules)" ]] || die "dangerous got complement deny rules"
+    argv_has "Bash(echo 'hi' a\\b \"q\")"
+    run --mode implement --prompt x --workdir "$WORK" --dangerously-skip-permissions
+    expect_rc 0
+    [[ -z "$(deny_bash_rules)" ]] || die "dangerous without commands got deny rules"
+    unset GROK_ALLOW_DANGEROUS
+    run --mode implement --prompt x --workdir "$WORK"
+    expect_rc 0
+    [[ -z "$(deny_bash_rules)" ]] || die "no-command run got Bash() deny rules"
+    has_deny_bash || die "--deny Bash missing without commands"
+}
+t_closed_list_rejects() {
+    export FAKE_MODE=success GROK_ALLOW_DANGEROUS=1
+    local long_a long_b long_c
+    long_a="$(printf 'a%.0s' $(seq 1 100))"; long_b="$(printf 'b%.0s' $(seq 1 100))"; long_c="$(printf 'c%.0s' $(seq 1 100))"
+    local case_ lines pattern
+    # Each entry: pattern|line1|line2|...
+    for case_ in \
+        'closed allow list|git commit -m "x"' \
+        "closed allow list|git commit -m 'x'" \
+        'closed allow list|type C:\dir\f.txt' \
+        'closed allow list|echo 日本語' \
+        'closed allow list|echo a & echo b' \
+        'consecutive spaces|git  status' \
+        'environment variable assignment|FOO=1 npm test' \
+        'wrapper|timeout 5 npm test' \
+        'wrapper|env X=1 npm test' \
+        "over the limit of 16000|$long_a|$long_b|$long_c"; do
+        pattern="${case_%%|*}"
+        IFS='|' read -r -a lines <<< "${case_#*|}"
+        write_allow_file "${lines[@]}"
+        rm -f -- "$FAKE_ARGS"
+        run --mode ask --prompt x --workdir "$WORK" --allow-command-file "$ROOT/allow-list.txt"
+        [[ "$RC" -eq 1 ]] || die "expected exit 1 for ${case_#*|} but got $RC: $OUT"
+        expect_match "$OUT" "$pattern"
+        [[ ! -e "$FAKE_ARGS" ]] || die "grok was started for ${case_#*|}"
+    done
+}
+t_dangerous_mode() {
+    run --prompt x --workdir "$WORK" --dangerously-skip-permissions
+    expect_rc_not0
+    expect_match "$OUT" 'GROK_ALLOW_DANGEROUS=1'
+    export FAKE_MODE=success GROK_ALLOW_DANGEROUS=1
+    run --mode ask --prompt x --workdir "$WORK" --dangerously-skip-permissions --allow-command "git status"
+    expect_rc 0
+    argv_has bypassPermissions
+    argv_lacks --yolo
+    argv_lacks --always-approve
+    argv_has "Bash(git status)"
+    expect_no_match "$(argv_after --tools)" 'search_replace'
+    argv_has read-only
+}
+t_validate_exec_opt_in() {
+    run --validate-exec-opt-in-only
+    expect_rc_not0
+    export GROK_ALLOW_DANGEROUS=1
+    run --validate-exec-opt-in-only --allow-command "git status" --prompt x
+    expect_rc_not0
+    expect_match "$OUT" 'cannot be combined'
+    run --validate-exec-opt-in-only --dangerously-skip-permissions
+    expect_rc 0
+    run --validate-exec-opt-in-only --allow-command "FOO=1 npm test"
+    expect_rc 1
+    expect_match "$OUT" 'environment variable assignment'
+    run --validate-exec-opt-in-only --allow-command "git status"
+    expect_rc 0
+    run --validate-exec-opt-in-only --dangerously-skip-permissions --allow-command "FOO=1 npm test"
+    expect_rc 0
+}
 run_case "missing prompt sentinel" t_missing_prompt
 run_case "model priority" t_model_priority
 run_case "set and show model" t_set_show_model
@@ -418,7 +820,11 @@ run_case "missing attachment and list" t_missing_attachment
 run_case "symlink attachment rejected" t_symlink_attachment
 run_case "empty output" t_empty_output
 run_case "exit code preserved" t_exit_code_preserved
+run_case "sandbox warning is surfaced once without changing the result" t_sandbox_warning
+run_case "sandbox warning is also surfaced when grok fails" t_sandbox_warning_on_failure
+run_case "no sandbox warning without the grok warning" t_no_sandbox_warning
 run_case "timeout" t_timeout
+run_case "sandbox warning is surfaced on timeout with exit code 2" t_sandbox_warning_on_timeout
 run_case "tool on stderr and denied" t_tool_and_denied
 run_case "policy denial is reported with its reason and the answer succeeds" t_policy_denied
 run_case "plain failed update is not a denial and shows its reason" t_failed_plain
@@ -430,4 +836,13 @@ run_case "end turn aliases" t_end_turn_aliases
 run_case "malformed line warning" t_malformed_line_warning
 run_case "model on stderr and temp cleanup" t_model_stderr_and_cleanup
 run_case "no BOM and LF line endings" t_file_format
+run_case "default prompt and denylist stay unchanged" t_default_identity
+run_case "allow web opts in search only" t_allow_web
+run_case "allow command requires the env and builds a closed list" t_allow_command
+run_case "closed list denies everything except the allowed strings" t_closed_list_complement
+run_case "closed list rules for a fixed input and a one-character command" t_closed_list_fixed_and_single
+run_case "closed list is not built for dangerous or without commands" t_closed_list_not_built
+run_case "closed list rejects commands it cannot match exactly" t_closed_list_rejects
+run_case "dangerous mode is opt-in and still records the allow list" t_dangerous_mode
+run_case "validate exec opt-in accepts only those flags" t_validate_exec_opt_in
 finish
