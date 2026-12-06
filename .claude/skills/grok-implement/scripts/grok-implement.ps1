@@ -18,6 +18,18 @@
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
 $OutputEncoding = [Console]::OutputEncoding
 $UuidRegex = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+# The shell opt-in key is taken out of this process's environment at once. It is handed only to the child that
+# starts the wrapper (the pre-check and the real run); git and grok-verify never see it.
+$script:dangerKey = $null
+if (Test-Path -LiteralPath Env:GROK_ALLOW_DANGEROUS) { $script:dangerKey = $env:GROK_ALLOW_DANGEROUS; Remove-Item Env:GROK_ALLOW_DANGEROUS -ErrorAction SilentlyContinue }
+$script:wrapperExit = 0
+function Invoke-WrapperChild([string[]]$WrapperArgs) {
+    try {
+        if ($null -ne $script:dangerKey) { $env:GROK_ALLOW_DANGEROUS = $script:dangerKey }
+        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "grok-wrapper.ps1") @WrapperArgs
+        $script:wrapperExit = $LASTEXITCODE
+    } finally { Remove-Item Env:GROK_ALLOW_DANGEROUS -ErrorAction SilentlyContinue }
+}
 $script:allowTemp = ""
 function Remove-AllowTemp {
     if ($script:allowTemp) { Remove-Item -LiteralPath $script:allowTemp -Force -ErrorAction SilentlyContinue; $script:allowTemp = "" }
@@ -39,9 +51,44 @@ if ($SpecFile -and -not (Test-Path -LiteralPath $SpecFile -PathType Leaf)) { Fai
 if (-not (Test-Path -LiteralPath $Repo -PathType Container)) { Fail 1 "Repository not found: $Repo" }
 if ($Timeout -le 0) { Fail 1 "Timeout must be greater than zero." }
 
-# Shell opt-in is validated by the wrapper before any snapshot, lock, or git command. -AllowCommand is
-# merged into one temporary file because Windows PowerShell 5.1 does not pass embedded quotes intact.
-# A value the wrapper must reject is forwarded unchanged. An unexpected acceptance is still refused.
+# Environment variables that change which configuration or repository Git reads. The git guard follows the files
+# under .git and the include chain from there, so it cannot follow the effective configuration through these.
+$gitEnvNames = @(Get-ChildItem Env: | Where-Object { $_.Name -match '^GIT_(DIR|COMMON_DIR|WORK_TREE|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_COUNT|CONFIG_PARAMETERS|CONFIG_KEY_.*|CONFIG_VALUE_.*)$' } | ForEach-Object { $_.Name })
+if ($gitEnvNames.Count) {
+    Fail 1 "Git environment variables that change which configuration or repository Git reads are set ($($gitEnvNames -join ', ')). The git guard cannot follow the effective configuration through them, so nothing was started. Unset them and run again."
+}
+
+# The helper's own directory (this script, the wrapper, grok-verify, the safety text ...) is recorded before anything
+# is delegated and compared after grok exits, before grok-verify is started: the delegate can usually edit it when
+# the skill is installed inside the target repository. Format: file <sha256> | symlink <target> | dir.
+function Get-HelperFileHash([string]$Path) {
+    $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { return ([BitConverter]::ToString($sha.ComputeHash($fs))).Replace("-", "").ToLowerInvariant() } finally { $sha.Dispose() }
+    } finally { $fs.Dispose() }
+}
+function Get-HelperDirState {
+    $state = @{}
+    foreach ($item in @(Get-ChildItem -LiteralPath $PSScriptRoot -Force -ErrorAction Stop)) {
+        $name = $item.Name
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            $t = $item.Target
+            $state[$name] = "symlink " + $(if ($null -eq $t) { "(target unavailable)" } else { @($t) -join ";" })
+            if (-not $item.PSIsContainer) {
+                try { $state["$name (link content)"] = "file " + (Get-HelperFileHash $item.FullName) } catch { $state["$name (link content)"] = "missing" }
+            }
+        } elseif ($item.PSIsContainer) { $state[$name] = "dir" }
+        else { $state[$name] = "file " + (Get-HelperFileHash $item.FullName) }
+    }
+    return $state
+}
+# Shell opt-in is validated by the wrapper before any snapshot or lock (after the root, the pending mark and the helper
+# hash; see below). -AllowCommand is merged into one temporary file because Windows PowerShell 5.1 does not pass embedded
+# quotes intact. A value the wrapper must reject is forwarded unchanged. An unexpected acceptance is still refused.
+# Order: argument format checks (inside this helper) -> Git environment variables -> the root (one rev-parse) -> the
+# pending mark -> the hash of the helper's directory -> the wrapper's pre-check. While a mark is pending, neither the
+# wrapper nor any other git command is started.
 # -AllowWeb is not part of this check: search is a separate opt-in and does not need GROK_ALLOW_DANGEROUS.
 $hasAllowCmd = $PSBoundParameters.ContainsKey('AllowCommand')
 $hasAllowFile = $PSBoundParameters.ContainsKey('AllowCommandFile')
@@ -91,14 +138,7 @@ function Initialize-AllowInputs {
 if ($hasAllowCmd -or $hasAllowFile -or $DangerouslySkipPermissions -or $AllowWeb) {
     if ($CloseSession) { Fail 1 "-AllowCommand, -AllowCommandFile, -DangerouslySkipPermissions and -AllowWeb cannot be combined with -CloseSession." }
 }
-if ($hasAllowCmd -or $hasAllowFile -or $DangerouslySkipPermissions) {
-    Initialize-AllowInputs
-    $validateArgs = @($script:allowArgs)
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "grok-wrapper.ps1") -ValidateExecOptInOnly @validateArgs
-    $validateCode = $LASTEXITCODE
-    if ($validateCode -ne 0) { Remove-AllowTemp; exit $validateCode }
-    if ($allowPassThrough) { Fail 1 "The allow command options were not accepted." }
-}
+if ($hasAllowCmd -or $hasAllowFile -or $DangerouslySkipPermissions) { Initialize-AllowInputs }
 $requestedRoot = (Resolve-Path -LiteralPath $Repo).Path
 $root = & git -C $requestedRoot -c core.excludesFile= rev-parse --show-toplevel
 if ($LASTEXITCODE -ne 0 -or -not $root) { Fail 1 "Target is not a Git working tree" }
@@ -136,6 +176,82 @@ function Get-Win32RealPath([string]$Path) {
     return $resolved
 }
 $root = Get-Win32RealPath $root
+
+# Pending mark. When a run stops with exit 6 (a Git control file or a helper script changed, or that could not be
+# confirmed), the working tree is left as is and any later git command could execute what was planted. So a mark is
+# left in a fixed per-user directory outside the repository (%LOCALAPPDATA%\add_grokcli\guard-pending, or
+# GROK_IMPLEMENT_STATE_DIR\guard-pending when that is set: for tests), one file per repository root. The next helper
+# start looks for it right after it has found the root (the only git command run before) and stops (exit 6) until the
+# person has checked the files by hand and deleted the mark. A directory that cannot be read stops with exit 7.
+function Get-PendingDir {
+    $base = $env:GROK_IMPLEMENT_STATE_DIR
+    if ($base) {
+        if (-not [IO.Path]::IsPathRooted($base)) { throw "GROK_IMPLEMENT_STATE_DIR must be an absolute path: $base" }
+    } else {
+        if (-not $env:LOCALAPPDATA) { throw "LOCALAPPDATA is not set, so the directory for the pending marks is unknown" }
+        $base = Join-Path $env:LOCALAPPDATA "add_grokcli"
+    }
+    return (Join-Path $base "guard-pending")
+}
+function Get-PendingMarkPath {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $h = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($root.ToLowerInvariant())))).Replace("-", "").ToLowerInvariant() } finally { $sha.Dispose() }
+    return (Join-Path (Get-PendingDir) ($h.Substring(0, 32) + ".txt"))
+}
+function Test-GuardPending {
+    $mark = $null
+    try {
+        $dir = Get-PendingDir
+        $mark = Get-PendingMarkPath
+        $dirItem = $null
+        try { $dirItem = Get-Item -LiteralPath $dir -Force -ErrorAction Stop } catch [Management.Automation.ItemNotFoundException] { return }
+        if (-not $dirItem.PSIsContainer) { throw "not a directory: $dir" }
+        $null = Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop
+        try { $null = Get-Item -LiteralPath $mark -Force -ErrorAction Stop } catch [Management.Automation.ItemNotFoundException] { return }
+    } catch {
+        Remove-AllowTemp
+        [Console]::Error.WriteLine("GROK: guard: cannot check the pending marks: $($_.Exception.Message)")
+        Write-Output "[GROK_GIT_GUARD_FAILED] The directory for the pending marks could not be read, so nothing was started and no further git command was run. $($_.Exception.Message)"
+        exit 7
+    }
+    $detail = ""
+    try { $detail = (([IO.File]::ReadAllText($mark)).Trim()) -replace "`r?`n", ' | ' } catch { $detail = "(the mark could not be read)" }
+    Remove-AllowTemp
+    [Console]::Error.WriteLine("GROK: guard pending: $mark")
+    Write-Output "[GROK_GUARD_PENDING] An earlier run on this repository stopped with exit 6 and has not been cleared, so nothing was started (the only git command run was the one that finds the repository root). Recorded: $detail. Git commands read the repository configuration and can run what a delegate planted there. First read .git/config, config.worktree, the files they include, .git/hooks (or the directory core.hooksPath names) and the helper scripts directory ($PSScriptRoot) as plain files, without git. Once you have checked them or restored them, delete this file and run again: $mark"
+    exit 6
+}
+function Write-PendingMark([string]$Marker, [string[]]$Details) {
+    $lines = @("marker=$Marker", "root=$root", "time=$((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))")
+    foreach ($d in $Details) { $lines += ("detail=" + ($d -replace "`r?`n", '\n')) }
+    try {
+        $mark = Get-PendingMarkPath
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $mark))
+        [IO.File]::WriteAllText($mark, (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
+    } catch {
+        $why = $_.Exception.Message
+        [Console]::Error.WriteLine("GROK: guard: could not write the pending mark: $why")
+        Write-Output "[GROK_GUARD_PENDING_NOT_SAVED] The pending mark could not be saved ($why), so the next run is not guaranteed to stop on this mark. Before running any git command in this repository, check .git/config, config.worktree, the files they include, .git/hooks (or the directory core.hooksPath names) and the helper scripts directory as plain files, without git."
+    }
+}
+if (-not $CloseSession) { Test-GuardPending }
+$helperBefore = $null
+if (-not $CloseSession) {
+    try { $helperBefore = Get-HelperDirState }
+    catch {
+        [Console]::Error.WriteLine("GROK: helper guard: cannot record the helper scripts: $($_.Exception.Message)")
+        Write-Output "[GROK_GIT_GUARD_FAILED] The state of the helper's own scripts could not be recorded, so nothing was started. $($_.Exception.Message)"
+        Remove-AllowTemp
+        exit 7
+    }
+}
+if ($hasAllowCmd -or $hasAllowFile -or $DangerouslySkipPermissions) {
+    $validateArgs = @($script:allowArgs)
+    Invoke-WrapperChild (@("-ValidateExecOptInOnly") + $validateArgs)
+    $validateCode = $script:wrapperExit
+    if ($validateCode -ne 0) { Remove-AllowTemp; exit $validateCode }
+    if ($allowPassThrough) { Fail 1 "The allow command options were not accepted." }
+}
 
 function Join-Display([string[]]$Items) {
     return (($Items | ForEach-Object { $_ -replace "`r?`n", '\n' }) -join ',')
@@ -310,8 +426,9 @@ if ($Session) { Enter-SessionLock $sessionPath }
 #   symlink <link target string>      a symbolic link or any other reparse point (junction ...): never followed,
 #                                     a link to a directory is one entry and is not descended into
 #   other                             a device or anything else that is not a regular file: only the kind, never opened
-# Directories are descended into (except links); a hooks directory that is itself a link is one entry.
-# Any failure to list, open, hash or resolve something throws; the callers stop without running git.
+# Directories are descended into (except links). A link below hooks (or hooks itself) also gets "<path> (link content)".
+# Any failure to list, open, hash or resolve a guarded file throws; the callers stop without running git. The exception
+# is an include target or a core.hooksPath directory: missing / unreadable / directory / unresolved are recorded as states.
 function Get-GuardEntry([string]$Path) {
     $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
@@ -337,23 +454,81 @@ function Resolve-GuardDir([string]$Base, [string]$P) {
     if (-not [IO.Path]::IsPathRooted($P)) { $P = Join-Path $Base $P }
     return [IO.Path]::GetFullPath($P)
 }
+# A link below hooks: the string of the target is recorded, and so is what it points to ("<path> (link content)"):
+# the hash of a file, "dir" for a directory (not descended into), "missing" for a dangling or unreadable target.
+# A hook that is executed is the file behind the link, so a change of the target's content has to show.
+function Add-GuardLinkContent([hashtable]$State, [string]$Key, [string]$Path) {
+    $through = $null
+    try { $through = Get-Item -LiteralPath $Path -ErrorAction Stop } catch { }
+    if ($null -eq $through -or -not (Test-Path -LiteralPath $Path)) { $State["$Key (link content)"] = "missing"; return }
+    if ($through.PSIsContainer) { $State["$Key (link content)"] = "dir"; return }
+    try { $State["$Key (link content)"] = Get-GuardContentEntry $Path } catch { $State["$Key (link content)"] = "missing" }
+}
+function Add-GuardHookEntry([hashtable]$State, [string]$Path) {
+    $State[$Path] = Get-GuardEntry $Path
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { Add-GuardLinkContent $State $Path $Path }
+}
 function Add-GuardTree([hashtable]$State, [string]$Dir) {
     foreach ($item in @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction Stop)) {
         if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $item.PSIsContainer) {
-            $State[$item.FullName] = Get-GuardEntry $item.FullName
+            Add-GuardHookEntry $State $item.FullName
         } else { Add-GuardTree $State $item.FullName }
+    }
+}
+# The names git looks for in a hooks directory (githooks(5)). In a directory named by core.hooksPath (outside
+# .git/hooks) git runs <dir>/<hook name> only, so only entries with such a name are recorded (compared without case and
+# without the extension, so pre-commit.exe counts), and a hook name with no file is recorded as "absent" (a hook created
+# during the run shows up as a difference).
+$script:HookNames = @("applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg",
+    "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive", "update",
+    "proc-receive", "post-receive", "post-update", "reference-transaction", "push-to-checkout", "pre-auto-gc",
+    "post-rewrite", "sendemail-validate", "fsmonitor-watchman", "p4-changelist", "p4-prepare-changelist",
+    "p4-post-changelist", "p4-pre-submit", "post-index-change")
+function Add-GuardHooksPathDir([hashtable]$State, [string]$Dir) {
+    $item = $null
+    try { $item = Get-Item -LiteralPath $Dir -Force -ErrorAction Stop } catch { $State[$Dir] = "missing"; return }
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        try { $State[$Dir] = Get-GuardEntry $Dir } catch { $State[$Dir] = "missing"; return }
+        Add-GuardLinkContent $State $Dir $Dir
+        if ($State["$Dir (link content)"] -ne "dir") { return }
+    } elseif (-not $item.PSIsContainer) { $State[$Dir] = "not a directory"; return }
+    else { $State[$Dir] = "dir" }
+    $children = $null
+    try { $children = @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction Stop) } catch { $State["$Dir (children)"] = "missing"; return }
+    $present = @{}
+    foreach ($child in $children) {
+        $present[$child.Name.ToLowerInvariant()] = $true
+        # git runs <dir>/<hook name>; on Windows an executable extension is accepted too. Other names (pre-commit.sample,
+        # pre-commit.md) are not hooks and must not stop a run.
+        $ext = [IO.Path]::GetExtension($child.Name).ToLowerInvariant()
+        if ($ext -and @('.exe', '.bat', '.cmd', '.com') -notcontains $ext) { continue }
+        $key = [IO.Path]::GetFileNameWithoutExtension($child.Name).ToLowerInvariant()
+        if ($script:HookNames -notcontains $key) { continue }
+        if (($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $child.PSIsContainer) {
+            try { Add-GuardHookEntry $State $child.FullName } catch { $State[$child.FullName] = "missing" }
+        } else { $State[$child.FullName] = "dir" }
+    }
+    foreach ($hook in $script:HookNames) {
+        if (-not $present.ContainsKey($hook)) { $State[(Join-Path $Dir $hook)] = "absent" }
     }
 }
 # --- config include following (git's include.path / includeIf.<condition>.path), parsed without git ---
 # The parser mirrors git's config.c (and the one in grok-implement.sh): case-insensitive section and
 # variable names, "..." subsections, quoted values with \n \t \b \\ \" escapes, ; and # comments,
-# backslash-newline continuation, CRLF, leading BOM. Anything it cannot parse, and anything it cannot resolve
-# (~user/, %(prefix)/, empty paths, a directory as the target, nesting deeper than 10, a cycle), is a failure:
-# the guard stops instead of guessing. Conditions of includeIf are never evaluated: every target is followed.
+# backslash-newline continuation, CRLF, leading BOM. Anything it cannot parse (and an empty path, nesting deeper than
+# 10, a cycle) is a failure: the guard stops instead of guessing. A target that is missing, unreadable, a directory,
+# or cannot be resolved without git (~user/, %(prefix)/) is recorded as a state, not a failure. Conditions of
+# includeIf are never evaluated: every target is followed.
 function Test-GuardSpace([char]$C) { return ($C -eq ' ' -or $C -eq "`t" -or $C -eq "`n" -or $C -eq "`r") }
 function Get-GuardConfigIncludes([string]$T) {
-    $n = $T.Length; $i = 0; $isinc = $false
+    # Returns @{ Includes = <include.path / includeIf.*.path values>; HooksPaths = <core.hooksPath values> }.
+    # Unquoted whitespace inside a value is kept as typed by newer git and turned into one space per character by older
+    # git (checked: git 2.56 keeps a tab, git 2.43 writes a space). Both readings are returned when they differ, and
+    # both are followed, so the guard does not depend on the version.
+    $n = $T.Length; $i = 0; $isinc = $false; $iscore = $false
     $result = New-Object Collections.Generic.List[string]
+    $hooksPaths = New-Object Collections.Generic.List[string]
     while ($i -lt $n) {
         $c = $T[$i]
         if (Test-GuardSpace $c) { $i++; continue }
@@ -391,6 +566,7 @@ function Get-GuardConfigIncludes([string]$T) {
             }
             $sec = $sec.ToLowerInvariant(); $first = $sec.Split('.')[0]
             $isinc = ($first -eq "include" -or $first -eq "includeif")
+            $iscore = ($first -eq "core")
             continue
         }
         if ($c -cnotmatch '^[a-zA-Z]$') { throw "bad config line" }
@@ -404,46 +580,59 @@ function Get-GuardConfigIncludes([string]$T) {
         }
         if ($T[$i] -ne '=') { throw "bad config line" }
         $i++
-        $val = New-Object Text.StringBuilder; $quote = $false; $space = 0; $comment = $false
+        # $val: whitespace replaced by one space per character. $raw: whitespace kept as typed.
+        $val = New-Object Text.StringBuilder; $raw = New-Object Text.StringBuilder; $pend = New-Object Text.StringBuilder
+        $quote = $false; $comment = $false
         while ($true) {
             if ($i -ge $n) { $c = "`n" } else { $c = $T[$i]; $i++ }
             if ($c -eq "`n") { if ($quote) { throw "unterminated quote" }; break }
             if ($comment) { continue }
-            if (-not $quote -and (Test-GuardSpace $c)) { if ($val.Length -gt 0) { $space++ }; continue }
+            if (-not $quote -and (Test-GuardSpace $c)) { if ($val.Length -gt 0) { [void]$pend.Append($c) }; continue }
             if (-not $quote -and ($c -eq ';' -or $c -eq '#')) { $comment = $true; continue }
-            while ($space -gt 0) { [void]$val.Append(' '); $space-- }
+            if ($pend.Length -gt 0) { [void]$raw.Append($pend.ToString()); [void]$val.Append([char]' ', $pend.Length); [void]$pend.Clear() }
             if ($c -eq '\') {
                 if ($i -ge $n) { $c = "`n" } else { $c = $T[$i]; $i++ }
+                $e = $null
                 switch -CaseSensitive ([string]$c) {
                     "`n" { }
-                    "t" { [void]$val.Append("`t") }
-                    "b" { [void]$val.Append([char]8) }
-                    "n" { [void]$val.Append("`n") }
-                    "\" { [void]$val.Append('\') }
-                    '"' { [void]$val.Append('"') }
+                    "t" { $e = "`t" }
+                    "b" { $e = [string][char]8 }
+                    "n" { $e = "`n" }
+                    "\" { $e = '\' }
+                    '"' { $e = '"' }
                     default { throw "invalid escape sequence" }
                 }
+                if ($null -ne $e) { [void]$val.Append($e); [void]$raw.Append($e) }
                 continue
             }
             if ($c -eq '"') { $quote = -not $quote; continue }
-            [void]$val.Append($c)
+            [void]$val.Append($c); [void]$raw.Append($c)
         }
-        if ($isinc -and $name -eq "path") { $result.Add($val.ToString()) }
+        $targetList = $null
+        if ($isinc -and $name -eq "path") { $targetList = $result } elseif ($iscore -and $name -eq "hookspath") { $targetList = $hooksPaths }
+        if ($null -ne $targetList) {
+            $targetList.Add($val.ToString())
+            if ($raw.ToString() -cne $val.ToString()) { $targetList.Add($raw.ToString()) }
+        }
     }
-    return ,@($result)
+    return @{ Includes = @($result); HooksPaths = @($hooksPaths) }
 }
-function Resolve-GuardInclude([string]$Value, [string]$From) {
-    if (-not $Value) { throw "empty include path" }
+# Returns $null for a path that cannot be resolved without git's own help (~user/, %(prefix)/, characters the OS
+# rejects): the caller records that as "unresolved". An empty value, or ~/ without a home directory, still throws.
+function Resolve-GuardPath([string]$Value, [string]$BaseDir) {
+    if (-not $Value) { throw "empty path" }
     if ($Value.StartsWith("~/")) {
         $home_ = $env:HOME; if (-not $home_) { $home_ = $env:USERPROFILE }
-        if (-not $home_) { throw "no home directory for include path $Value" }
-        return [IO.Path]::GetFullPath((Join-Path $home_ $Value.Substring(2)))
+        if (-not $home_) { throw "no home directory for path $Value" }
+        try { return [IO.Path]::GetFullPath((Join-Path $home_ $Value.Substring(2))) } catch { return $null }
     }
-    if ($Value.StartsWith("~")) { throw "unsupported include path (~user): $Value" }
-    if ($Value.StartsWith("%(prefix)/")) { throw "unsupported include path (%(prefix)): $Value" }
-    $p = $Value.Replace("/", "\")
-    if (-not [IO.Path]::IsPathRooted($p)) { $p = Join-Path (Split-Path -Parent $From) $p }
-    return [IO.Path]::GetFullPath($p)
+    if ($Value.StartsWith("~")) { return $null }
+    if ($Value.StartsWith("%(prefix)/")) { return $null }
+    try {
+        $p = $Value.Replace("/", "\")
+        if (-not [IO.Path]::IsPathRooted($p)) { $p = Join-Path $BaseDir $p }
+        return [IO.Path]::GetFullPath($p)
+    } catch { return $null }
 }
 function Get-GuardContentEntry([string]$Path) {
     $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
@@ -452,6 +641,37 @@ function Get-GuardContentEntry([string]$Path) {
         try { $h = ([BitConverter]::ToString($sha.ComputeHash($fs))).Replace("-", "").ToLowerInvariant() } finally { $sha.Dispose() }
     } finally { $fs.Dispose() }
     return "file $h"
+}
+function Read-GuardBytes([string]$Path) {
+    $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try {
+        $ms = New-Object IO.MemoryStream
+        try { $fs.CopyTo($ms); return ,$ms.ToArray() } finally { $ms.Dispose() }
+    } finally { $fs.Dispose() }
+}
+function Get-GuardBytesEntry([byte[]]$Bytes) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $h = ([BitConverter]::ToString($sha.ComputeHash($Bytes))).Replace("-", "").ToLowerInvariant() } finally { $sha.Dispose() }
+    return "file $h"
+}
+# Like Add-GuardFileEntry for config / config.worktree, but the content is read once: the hash and the parse come from
+# the same bytes (returned). A link whose target is missing, or one that leads to a directory, is a failure.
+function Add-GuardConfigFileEntry([hashtable]$State, [string]$Key, [string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        $State[$Key] = Get-GuardEntry $Path
+        $through = $null
+        try { $through = Get-Item -LiteralPath $Path -ErrorAction Stop } catch { }
+        if ($null -eq $through -or -not (Test-Path -LiteralPath $Path)) { $State["$Key (link content)"] = "missing"; throw "config file is a link whose target is missing: $Path" }
+        if ($through.PSIsContainer) { throw "guarded path is a link to a directory: $Path" }
+        $bytes = Read-GuardBytes $Path
+        $State["$Key (link content)"] = Get-GuardBytesEntry $bytes
+        return ,$bytes
+    }
+    if ($item.PSIsContainer) { throw "unexpected directory: $Path" }
+    $bytes = Read-GuardBytes $Path
+    $State[$Key] = Get-GuardBytesEntry $bytes
+    return ,$bytes
 }
 # Records a top-level guard file (config, config.worktree, .git file, commondir). When it is a link, the string
 # of the target is not enough: the content it points to is recorded as well, under "<key> (link content)", the
@@ -466,45 +686,72 @@ function Add-GuardFileEntry([hashtable]$State, [string]$Key, [string]$Path) {
     if ($through.PSIsContainer) { throw "guarded path is a link to a directory: $Path" }
     $State["$Key (link content)"] = Get-GuardContentEntry $Path
 }
-function Add-GuardConfig([hashtable]$State, [string]$File, [int]$Depth, [hashtable]$Ctx) {
-    # parses an already recorded config file and records every include target
+# Records one include target. A target that does not exist is recorded as "missing", one that cannot be opened as
+# "unreadable", a directory as "directory": git ignores a missing include without a word, so none of these stops the
+# run, but a later change (grok creating the file) shows up as a difference.
+function Add-GuardIncludeTarget([hashtable]$State, [string]$Target, [int]$Depth, [hashtable]$Ctx) {
+    $item = $null
+    try { $item = Get-Item -LiteralPath $Target -Force -ErrorAction Stop }
+    catch [Management.Automation.ItemNotFoundException] { $State[$Target] = "missing"; return }
+    catch { $State[$Target] = "unreadable"; return }
+    # the content is read once: the hash and the parse come from the same bytes
+    $bytes = $null
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        try { $State[$Target] = Get-GuardEntry $Target } catch { $State[$Target] = "unreadable"; return }
+        $through = $null
+        try { $through = Get-Item -LiteralPath $Target -ErrorAction Stop } catch { }
+        if ($null -eq $through -or -not (Test-Path -LiteralPath $Target)) { $State["$Target (link content)"] = "missing"; return }
+        if ($through.PSIsContainer) { $State["$Target (link content)"] = "directory"; return }
+        try { $bytes = Read-GuardBytes $Target } catch { $State["$Target (link content)"] = "unreadable"; return }
+        $State["$Target (link content)"] = Get-GuardBytesEntry $bytes
+    } elseif ($item.PSIsContainer) {
+        $State[$Target] = "directory"
+        return
+    } else {
+        try { $bytes = Read-GuardBytes $Target } catch { $State[$Target] = "unreadable"; return }
+        $State[$Target] = Get-GuardBytesEntry $bytes
+    }
+    Add-GuardConfig $State $Target ($Depth + 1) $Ctx $bytes
+}
+function Add-GuardConfig([hashtable]$State, [string]$File, [int]$Depth, [hashtable]$Ctx, [byte[]]$Bytes) {
+    # parses the bytes of an already recorded config file, records every include target and collects core.hooksPath values
     if ($Depth -gt 10) { throw "config include nesting is deeper than 10 at $File" }
     if ($Ctx.Stack.ContainsKey($File)) { throw "config include cycle at $File" }
     if ($Ctx.Done.ContainsKey($File)) { return }
     $Ctx.Stack[$File] = $true
-    $bytes = [IO.File]::ReadAllBytes($File)
-    $text = (New-Object Text.UTF8Encoding($false)).GetString($bytes).Replace("`r`n", "`n")
+    $text = (New-Object Text.UTF8Encoding($false)).GetString($Bytes).Replace("`r`n", "`n")
     if ($text.Length -gt 0 -and $text[0] -eq [char]0xFEFF) { $text = $text.Substring(1) }
-    try { $incs = Get-GuardConfigIncludes $text } catch { throw "cannot parse config file ${File}: $($_.Exception.Message)" }
-    foreach ($v in $incs) {
-        try { $target = Resolve-GuardInclude $v $File } catch { throw "cannot resolve include path '$v' in ${File}: $($_.Exception.Message)" }
-        $item = $null
-        try { $item = Get-Item -LiteralPath $target -Force -ErrorAction Stop } catch [Management.Automation.ItemNotFoundException] { }
-        if ($null -eq $item) { $State[$target] = "missing"; continue }
-        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            $State[$target] = Get-GuardEntry $target
-            $through = $null
-            try { $through = Get-Item -LiteralPath $target -ErrorAction Stop } catch { }
-            if ($null -eq $through -or -not (Test-Path -LiteralPath $target)) { $State["$target (link content)"] = "missing"; continue }
-            if ($through.PSIsContainer) { throw "included path is not a file: $target" }
-            $State["$target (link content)"] = Get-GuardContentEntry $target
-            Add-GuardConfig $State $target ($Depth + 1) $Ctx
-        } elseif ($item.PSIsContainer) {
-            throw "included path is not a file: $target"
-        } else {
-            $State[$target] = Get-GuardEntry $target
-            Add-GuardConfig $State $target ($Depth + 1) $Ctx
-        }
+    try { $parsed = Get-GuardConfigIncludes $text } catch { throw "cannot parse config file ${File}: $($_.Exception.Message)" }
+    foreach ($v in $parsed.HooksPaths) { $Ctx.HooksPaths.Add($v) }
+    foreach ($v in $parsed.Includes) {
+        try { $target = Resolve-GuardPath $v (Split-Path -Parent $File) } catch { throw "cannot resolve include path '$v' in ${File}: $($_.Exception.Message)" }
+        if ($null -eq $target) { $State["include '$v' in $File"] = "unresolved"; continue }
+        Add-GuardIncludeTarget $State $target $Depth $Ctx
     }
     $Ctx.Stack.Remove($File)
     $Ctx.Done[$File] = $true
 }
-function Get-GitGuardState([string]$Root) {
+# Asked of git itself once, before grok starts (the configuration is trusted at that point): the effective value of
+# core.hooksPath, including the global and system configuration the file parse does not see. No value (exit 1) is
+# normal; any other failure stops the run. Returns an array of 0 or 1 raw values.
+function Get-GitEffectiveHooksPath([string]$Root) {
+    $out = & git -C $Root config --get core.hooksPath 2>$null
+    $code = $LASTEXITCODE
+    if ($code -eq 1) { return @() }
+    if ($code -ne 0) { throw "git config --get core.hooksPath failed with exit $code" }
+    return @([string](@($out) -join "`n"))
+}
+# $KnownHooksPaths: core.hooksPath values obtained from git before the run. After the run git is not asked again: these
+# directories are checked again, together with the ones the parse of the configuration files finds then.
+function Get-GitGuardState([string]$Root, [string[]]$KnownHooksPaths = @()) {
     $state = @{}
-    $guardCtx = @{ Stack = @{}; Done = @{} }
+    $guardCtx = @{ Stack = @{}; Done = @{}; HooksPaths = (New-Object Collections.Generic.List[string]) }
     $dotGit = Join-Path $Root ".git"
     $gitDir = $dotGit
     $di = Get-Item -LiteralPath $dotGit -Force -ErrorAction Stop
+    if ($di.PSIsContainer -and ($di.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw ".git is a link to a directory (junction or symbolic link), which the guard cannot follow: $dotGit"
+    }
     if (-not $di.PSIsContainer) {
         Add-GuardFileEntry $state "$dotGit (gitdir file)" $dotGit
         $text = [IO.File]::ReadAllText($dotGit)
@@ -525,21 +772,35 @@ function Get-GitGuardState([string]$Root) {
         foreach ($name in @("config", "config.worktree")) {
             $f = Join-Path $dir $name
             if (Test-GuardExists $f) {
-                Add-GuardFileEntry $state $f $f
-                Add-GuardConfig $state ([IO.Path]::GetFullPath($f)) 0 $guardCtx   # follow include.path / includeIf.*.path
+                $configBytes = Add-GuardConfigFileEntry $state $f $f
+                Add-GuardConfig $state ([IO.Path]::GetFullPath($f)) 0 $guardCtx $configBytes   # follow include.path / includeIf.*.path
             }
         }
     }
     $hooks = Join-Path $common "hooks"
     if (Test-GuardExists $hooks) {
         $hi = Get-Item -LiteralPath $hooks -Force -ErrorAction Stop
-        if (($hi.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $hi.PSIsContainer) {
-            # hooks itself is a link (or not a directory): one entry, nothing inside is looked at
+        if ($hi.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            # hooks itself is a link: the target string, and what the link leads to (the files inside it too)
             $state[$hooks] = Get-GuardEntry $hooks
+            Add-GuardLinkContent $state $hooks $hooks
+            if ($state["$hooks (link content)"] -eq "dir") { Add-GuardTree $state $hooks }
+        } elseif (-not $hi.PSIsContainer) {
+            $state[$hooks] = Get-GuardEntry $hooks   # not a directory: one entry
         } else {
             $state[$hooks] = "dir"   # the existence of a real hooks directory is recorded too
             Add-GuardTree $state $hooks
         }
+    }
+    # core.hooksPath set in any config file that was read: a directory other than .git/hooks is recorded as well
+    # (git resolves a relative value against the directory the hooks run in, the working tree root).
+    $defaultHooks = [IO.Path]::GetFullPath($hooks)
+    foreach ($hp in @(@($KnownHooksPaths) + @($guardCtx.HooksPaths) | Select-Object -Unique)) {
+        if (-not $hp) { continue }   # an empty core.hooksPath names no directory to record
+        try { $dir = Resolve-GuardPath $hp $Root } catch { throw "cannot resolve core.hooksPath '$hp': $($_.Exception.Message)" }
+        if ($null -eq $dir) { $state["core.hooksPath '$hp'"] = "unresolved"; continue }
+        if ($dir.TrimEnd('\') -ieq $defaultHooks.TrimEnd('\')) { continue }
+        Add-GuardHooksPathDir $state $dir
     }
     return $state
 }
@@ -629,21 +890,46 @@ try {
         if ($AllowWeb) { $procArgs += "-AllowWeb" }
         $procArgs += $allowArgs
         # Git execution guard on every run, including session continuations. Record before grok, compare
-        # by reading files (never git) before grok-verify. core.hooksPath outside .git/hooks is not covered.
-        try { $guardBefore = Get-GitGuardState $root }
+        # by reading files (never git) before grok-verify. core.hooksPath is taken from the config files that are read
+        # and, before the run, from one `git config --get core.hooksPath` (global and system settings); a hooks
+        # directory reached another way (submodule configuration, a global or system include that points into the
+        # working tree) is not covered.
+        $knownHooks = @()
+        try { $knownHooks = @(Get-GitEffectiveHooksPath $root); $guardBefore = Get-GitGuardState $root $knownHooks }
         catch {
             [Console]::Error.WriteLine("GROK: git guard: cannot record the Git control files: $($_.Exception.Message)")
             Write-Output "[GROK_GIT_GUARD_FAILED] The state of the files that control Git execution could not be recorded, so grok was not started and no further git command was run. $($_.Exception.Message)"
             Remove-AllowTemp
             exit 7
         }
-        & powershell -NoProfile -ExecutionPolicy Bypass -File $wrapper @procArgs
-        $code = $LASTEXITCODE
-        try { $guardChanges = @(Compare-GitGuardState $guardBefore (Get-GitGuardState $root)) }
+        Invoke-WrapperChild $procArgs
+        $code = $script:wrapperExit
+        try { $guardChanges = @(Compare-GitGuardState $guardBefore (Get-GitGuardState $root $knownHooks)) }
         catch { $guardChanges = @("unverifiable: $($_.Exception.Message)") }
-        if ($guardChanges.Count) {
-            foreach ($c in $guardChanges) { [Console]::Error.WriteLine("GROK: git guard: $c") }
-            Write-Output "[GROK_GIT_CONFIG_CHANGED] Files that control Git execution changed during the run, so no git command was run (no verification, no session update; the working tree was left as is). Changed: $($guardChanges -join '; ')"
+        try { $helperChanges = @(Compare-GitGuardState $helperBefore (Get-HelperDirState)) }
+        catch { $helperChanges = @("unverifiable: $($_.Exception.Message)") }
+        if ($guardChanges.Count -or $helperChanges.Count) {
+            $markDetails = @()
+            if ($helperChanges.Count) {
+                foreach ($c in $helperChanges) { [Console]::Error.WriteLine("GROK: helper guard: $c") }
+                if ($helperChanges[0] -like 'unverifiable:*') {
+                    Write-Output "[GROK_HELPER_CHANGED] Could not confirm that the helper's own scripts in $PSScriptRoot are unchanged, so grok-verify was not started (no verification, no session update; the working tree was left as is). $($helperChanges[0])"
+                } else {
+                    Write-Output "[GROK_HELPER_CHANGED] Files in the helper's own directory $PSScriptRoot changed during the run, so grok-verify was not started (no verification, no session update; the changes were left as they are). Changed: $($helperChanges -join '; ')"
+                }
+                $markDetails += @($helperChanges | ForEach-Object { "helper: $_" })
+            }
+            if ($guardChanges.Count) {
+                foreach ($c in $guardChanges) { [Console]::Error.WriteLine("GROK: git guard: $c") }
+                if ($guardChanges[0] -like 'unverifiable:*') {
+                    Write-Output "[GROK_GIT_CONFIG_CHANGED] Could not confirm that the files that control Git execution are unchanged, so no git command was run (no verification, no session update; the working tree was left as is). $($guardChanges[0])"
+                } else {
+                    Write-Output "[GROK_GIT_CONFIG_CHANGED] Files that control Git execution changed during the run, so no git command was run (no verification, no session update; the working tree was left as is). Changed: $($guardChanges -join '; ')"
+                }
+                $markDetails += @($guardChanges | ForEach-Object { "git: $_" })
+            }
+            $markMarker = if ($helperChanges.Count) { "GROK_HELPER_CHANGED" } else { "GROK_GIT_CONFIG_CHANGED" }
+            Write-PendingMark $markMarker $markDetails
             Remove-AllowTemp
             exit 6
         }

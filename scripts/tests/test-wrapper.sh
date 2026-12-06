@@ -27,7 +27,7 @@ prompt_text() { cat -- "$FAKE_PROMPT"; }
 fresh_tmp() { TMPDIR="$(mktemp -d "$ROOT/tmp/case.XXXXXX")"; export TMPDIR; }
 
 READ_RULES=('Read(**/.git)' 'Read(**/.ssh)' 'Read(**/.aws)' 'Read(**/.gnupg)' 'Read(**/.grok)' 'Read(**/.claude)' 'Read(**/.codex)' 'Read(**/.cursor)' 'Read(**/.gemini)' 'Read(**/.ssh/**)' 'Read(**/.aws/**)' 'Read(**/.gnupg/**)' 'Read(**/.grok/**)' 'Read(**/.claude/**)' 'Read(**/.codex/**)' 'Read(**/.cursor/**)' 'Read(**/.gemini/**)' 'Read(**/.git/**)' 'Read(**/.env)' 'Read(**/.env.*)' 'Read(**/*.pem)' 'Read(**/*.key)' 'Read(**/*.p12)' 'Read(**/*.pfx)' 'Read(**/id_rsa*)' 'Read(**/id_ed25519*)')
-EDIT_RULES=('Edit(**/.git/**)' 'Edit(**/.gitmodules)' 'Edit(**/.env)' 'Edit(**/.env.*)' 'Edit(**/.claude/settings*.json)' 'Edit(**/.mcp.json)' 'Edit(**/.cursor/hooks.json)' 'Edit(**/.cursor/mcp.json)' 'Edit(**/.grok/**)' 'Edit(**/.codex/config.toml)' 'Edit(**/.gemini/settings.json)' 'Edit(**/.github/workflows/**)' 'Edit(**/.vscode/tasks.json)' 'Edit(**/.vscode/launch.json)' 'Edit(**/*.pem)' 'Edit(**/*.key)' 'Edit(**/*.p12)' 'Edit(**/*.pfx)')
+EDIT_RULES=('Edit(**/.git/**)' 'Edit(**/.gitmodules)' 'Edit(**/.env)' 'Edit(**/.env.*)' 'Edit(**/.claude/settings*.json)' 'Edit(**/.mcp.json)' 'Edit(**/.cursor/hooks.json)' 'Edit(**/.cursor/mcp.json)' 'Edit(**/.grok/**)' 'Edit(**/.codex/config.toml)' 'Edit(**/.gemini/settings.json)' 'Edit(**/.github/workflows/**)' 'Edit(**/.vscode/tasks.json)' 'Edit(**/.vscode/launch.json)' 'Edit(**/.claude/skills/**)' 'Edit(**/.agents/skills/**)' 'Edit(**/*.pem)' 'Edit(**/*.key)' 'Edit(**/*.p12)' 'Edit(**/*.pfx)')
 FULL_MEDIA_TOOLS="read_file,grep,list_dir,search_replace,image_gen,image_edit,image_to_video,reference_to_video"
 
 png_bytes() { printf '\x89PNG\r\n\x1a\n'; }

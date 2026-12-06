@@ -14,7 +14,7 @@ for ($i = 0; $i -lt $Arguments.Count - 1; $i++) {
 if ($promptPath -and $env:FAKE_PROMPT -and (Test-Path -LiteralPath $promptPath)) {
     [IO.File]::Copy($promptPath, $env:FAKE_PROMPT, $true)
 }
-if ($env:FAKE_WRITE_FILE) { [IO.File]::WriteAllText($env:FAKE_WRITE_FILE, "fake change", (New-Object Text.UTF8Encoding($false))) }
+if ($env:FAKE_WRITE_FILE) { $writeText = if ($env:FAKE_WRITE_CONTENT) { $env:FAKE_WRITE_CONTENT } else { "fake change" }; [IO.File]::WriteAllText($env:FAKE_WRITE_FILE, $writeText, (New-Object Text.UTF8Encoding($false))) }
 if ($env:FAKE_STDERR) { [Console]::Error.WriteLine($env:FAKE_STDERR) }
 if ($env:FAKE_GROK_SANDBOX_WARN) { [Console]::Error.WriteLine("warning: sandbox could not be applied: this build has no sandbox enforcement for this platform. The 'read-only' profile is not in effect.") }
 

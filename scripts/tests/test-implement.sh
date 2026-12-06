@@ -10,6 +10,8 @@ ROOT="$(mktemp -d "${TMPDIR:-/tmp}/grok_impl_test.XXXXXX")"
 trap 'rm -rf -- "$ROOT"' EXIT
 mkdir -p "$ROOT/tmp"
 export TMPDIR="$ROOT/tmp"
+# The pending marks go to a directory of this test only; ~/.local/state/add_grokcli is never touched.
+export GROK_IMPLEMENT_STATE_DIR="$ROOT/state"
 export GROK_BIN="$here/fake-grok.sh"
 export GROK_WRAPPER_CONFIG="$ROOT/grok-wrapper.conf"
 export FAKE_ARGS="$ROOT/args.txt"
@@ -473,14 +475,331 @@ t_dangerous_forwarded() {
     argv_has bypassPermissions
     argv_lacks --yolo
 }
+# A copy of the scripts directory (files only), so a case can let the fake grok rewrite the helper's own files without
+# touching the real ones. With "stub", grok-verify.sh becomes a stub that logs every call (arguments and whether
+# GROK_ALLOW_DANGEROUS is in its environment) to $VERIFY_LOG and then runs the real grok-verify. With "stubwrap",
+# grok-wrapper.sh becomes a stub that logs every call to $WRAPPER_LOG (and creates $WRAPPER_TOUCH when set), then runs
+# the real one. Sets SCRIPTS and IMPLEMENT.
+new_scripts_copy() {
+    SCRIPTS="$(mktemp -d "$ROOT/scripts.XXXXXX")"
+    local f arg
+    for f in "$here"/../*; do [[ -f "$f" ]] && cp -- "$f" "$SCRIPTS/"; done
+    for arg in "$@"; do
+        if [[ "$arg" == stub ]]; then
+            mv -- "$SCRIPTS/grok-verify.sh" "$SCRIPTS/grok-verify-real.sh"
+            cat > "$SCRIPTS/grok-verify.sh" <<'STUB'
+#!/usr/bin/env bash
+printf 'verify %s key=%s pass=%s\n' "$*" "${GROK_ALLOW_DANGEROUS-unset}" "${GROK_IMPLEMENT_KEY_PASSTHROUGH-unset}" >> "$VERIFY_LOG"
+exec bash "$(dirname "${BASH_SOURCE[0]}")/grok-verify-real.sh" "$@"
+STUB
+        elif [[ "$arg" == stubwrap ]]; then
+            mv -- "$SCRIPTS/grok-wrapper.sh" "$SCRIPTS/grok-wrapper-real.sh"
+            cat > "$SCRIPTS/grok-wrapper.sh" <<'STUBW'
+#!/usr/bin/env bash
+if [[ -n "${WRAPPER_LOG:-}" ]]; then printf 'wrapper %s\n' "$*" >> "$WRAPPER_LOG"; fi
+if [[ -n "${WRAPPER_TOUCH:-}" ]]; then printf x > "$WRAPPER_TOUCH"; fi
+exec bash "$(dirname "${BASH_SOURCE[0]}")/grok-wrapper-real.sh" "$@"
+STUBW
+        fi
+    done
+    IMPLEMENT="$SCRIPTS/grok-implement.sh"
+}
 t_git_guard_change() {
     new_repo
+    new_scripts_copy stub
+    export VERIFY_LOG="$ROOT/verify-config.log"
     export FAKE_MODE=success
     export FAKE_WRITE_FILE="$REPO/.git/config"
     run --spec-file "$SPEC" --repo "$REPO"
     expect_rc 6
     expect_match "$OUT" '\[GROK_GIT_CONFIG_CHANGED\]'
     expect_no_match "$OUT" 'Post-execution verification failed'
+    expect_match "$(cat "$VERIFY_LOG")" 'verify snapshot'
+    expect_no_match "$(cat "$VERIFY_LOG")" 'verify check'
+}
+t_helper_change() {
+    local variant name log
+    for variant in modify add; do
+        new_repo
+        new_scripts_copy stub
+        log="$ROOT/verify-helper-$variant.log"
+        export VERIFY_LOG="$log"
+        if [[ "$variant" == modify ]]; then name="grok-verify.sh"; else name="extra-helper.sh"; fi
+        export FAKE_WRITE_FILE="$SCRIPTS/$name"
+        run --spec-file "$SPEC" --repo "$REPO"
+        [[ "$RC" -eq 6 ]] || die "$variant: expected exit 6 but got $RC: $OUT"
+        expect_match "$OUT" '\[GROK_HELPER_CHANGED\]'
+        expect_match "$OUT" "$name"
+        expect_no_match "$OUT" 'Post-execution verification failed'
+        expect_no_match "$(cat "$log")" 'verify check'
+        unset FAKE_WRITE_FILE
+        run --spec-file "$SPEC" --repo "$REPO"
+        [[ "$RC" -eq 6 ]] || die "$variant: the next run was not blocked: $OUT"
+        expect_match "$OUT" '\[GROK_GUARD_PENDING\]'
+    done
+}
+t_pending_mark() {
+    new_repo
+    cp -- "$REPO/.git/config" "$ROOT/config-pending.bak"
+    export FAKE_WRITE_FILE="$REPO/.git/config"
+    run --spec-file "$SPEC" --repo "$REPO"
+    expect_rc 6
+    expect_match "$OUT" 'Could not confirm'
+    expect_no_match "$OUT" 'Changed:'
+    cp -- "$ROOT/config-pending.bak" "$REPO/.git/config"
+    unset FAKE_WRITE_FILE
+    rm -f -- "$FAKE_ARGS"
+    run --spec-file "$SPEC" --repo "$REPO"
+    expect_rc 6
+    expect_match "$OUT" '\[GROK_GUARD_PENDING\]'
+    expect_match "$OUT" 'GROK_GIT_CONFIG_CHANGED'
+    expect_match "$OUT" 'unverifiable: .*config'
+    [[ ! -e "$FAKE_ARGS" ]] || die "grok was started although a mark was pending"
+    [[ "$OUT" =~ run\ again:\ ([^[:space:]]+) ]] || die "no mark path in: $OUT"
+    local mark="${BASH_REMATCH[1]}"
+    [[ -f "$mark" ]] || die "the mark file named in the message does not exist: $mark"
+    rm -f -- "$mark"
+    run --spec-file "$SPEC" --repo "$REPO"
+    expect_rc 0
+}
+t_key_not_passed() {
+    new_repo
+    new_scripts_copy stub
+    local shim real_git
+    shim="$(mktemp -d "$ROOT/shim.XXXXXX")"
+    real_git="$(command -v git)"
+    cat > "$shim/git" <<'GITSHIM'
+#!/usr/bin/env bash
+printf 'git key=%s pass=%s\n' "${GROK_ALLOW_DANGEROUS-unset}" "${GROK_IMPLEMENT_KEY_PASSTHROUGH-unset}" >> "$GIT_ENV_LOG"
+exec "$REAL_GIT" "$@"
+GITSHIM
+    chmod +x "$shim/git"
+    export REAL_GIT="$real_git" GIT_ENV_LOG="$ROOT/git-env.log" VERIFY_LOG="$ROOT/verify-key.log"
+    export PATH="$shim:$PATH"
+    export GROK_ALLOW_DANGEROUS=1
+    run --spec-file "$SPEC" --repo "$REPO" --allow-command "git status"
+    expect_rc 0
+    argv_has "Bash(git status)"
+    expect_match "$(cat "$GIT_ENV_LOG")" 'git key=unset'
+    expect_no_match "$(cat "$GIT_ENV_LOG")" 'git key=1'
+    expect_no_match "$(cat "$GIT_ENV_LOG")" 'pass=1'
+    expect_match "$(cat "$VERIFY_LOG")" 'verify check'
+    expect_no_match "$(cat "$VERIFY_LOG")" 'key=1'
+    expect_no_match "$(cat "$VERIFY_LOG")" 'pass=1'
+}
+t_git_env_vars() {
+    new_repo
+    local name
+    for name in GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_COUNT GIT_CONFIG_KEY_0; do
+        rm -f -- "$FAKE_ARGS"
+        export "$name=x"
+        run --spec-file "$SPEC" --repo "$REPO"
+        unset "$name"
+        [[ "$RC" -eq 1 ]] || die "$name: expected exit 1 but got $RC: $OUT"
+        expect_match "$OUT" '\[GROK_IMPLEMENT_ERROR\] Git environment variables'
+        expect_match "$OUT" "$name"
+        [[ ! -e "$FAKE_ARGS" ]] || die "$name: grok was started"
+    done
+}
+t_missing_include() {
+    new_repo
+    printf '[includeIf "gitdir:/nowhere/"]\n\tpath = late.cfg\n[include]\n\tpath = ~/definitely-missing-add-grokcli.cfg\n\tpath = /no-such-dir-add-grokcli/x.cfg\n' >> "$REPO/.git/config"
+    run --spec-file "$SPEC" --repo "$REPO"
+    expect_rc 0
+    expect_no_match "$OUT" 'GROK_GIT_GUARD_FAILED'
+    export FAKE_WRITE_FILE="$REPO/.git/late.cfg" FAKE_WRITE_CONTENT='# harmless'
+    run --spec-file "$SPEC" --repo "$REPO"
+    expect_rc 6
+    expect_match "$OUT" '\[GROK_GIT_CONFIG_CHANGED\].*Changed: modified: .*late\.cfg'
+}
+t_include_whitespace_variants() {
+    local variant
+    for variant in space tab; do
+        new_repo
+        printf '[include]\n\tpath = ab\tc.cfg\n' >> "$REPO/.git/config"
+        if [[ "$variant" == space ]]; then export FAKE_WRITE_FILE="$REPO/.git/ab c.cfg"; else export FAKE_WRITE_FILE="$(printf '%s/.git/ab\tc.cfg' "$REPO")"; fi
+        export FAKE_WRITE_CONTENT='# harmless'
+        run --spec-file "$SPEC" --repo "$REPO"
+        [[ "$RC" -eq 6 ]] || die "$variant: expected exit 6 but got $RC: $OUT"
+        expect_match "$OUT" 'Changed: modified: .*/ab'
+    done
+}
+t_hooks_path_external() {
+    new_repo
+    local ext="$ROOT/ext-hooks.$$"
+    mkdir -p "$ext"
+    printf '#!/bin/sh\n' > "$ext/pre-commit"
+    chmod +x "$ext/pre-commit"
+    git -C "$REPO" config core.hooksPath "$ext"
+    run --spec-file "$SPEC" --repo "$REPO"
+    expect_rc 0
+    export FAKE_WRITE_FILE="$ext/pre-commit"
+    run --spec-file "$SPEC" --repo "$REPO"
+    expect_rc 6
+    expect_match "$OUT" '\[GROK_GIT_CONFIG_CHANGED\]'
+    expect_match "$OUT" 'pre-commit'
+}
+t_hook_exec_bit() {
+    new_repo
+    local hook="$REPO/.git/hooks/pre-commit"
+    printf '#!/bin/sh\n' > "$hook"
+    chmod +x "$hook"
+    cat > "$ROOT/chmod-fake.sh" <<'CHMODFAKE'
+#!/usr/bin/env bash
+chmod -x "$HOOK_TO_CHANGE"
+exec bash "$REAL_FAKE" "$@"
+CHMODFAKE
+    chmod +x "$ROOT/chmod-fake.sh"
+    export HOOK_TO_CHANGE="$hook" REAL_FAKE="$here/fake-grok.sh" GROK_BIN="$ROOT/chmod-fake.sh"
+    run --spec-file "$SPEC" --repo "$REPO"
+    expect_rc 6
+    expect_match "$OUT" '\[GROK_GIT_CONFIG_CHANGED\]'
+    expect_match "$OUT" 'pre-commit'
+}
+t_hook_mode_bits() {
+    new_repo
+    local hook="$REPO/.git/hooks/pre-commit"
+    printf '#!/bin/sh\n' > "$hook"
+    chmod 755 "$hook"
+    cat > "$ROOT/chmod700-fake.sh" <<'CHMODFAKE'
+#!/usr/bin/env bash
+chmod 700 "$HOOK_TO_CHANGE"
+exec bash "$REAL_FAKE" "$@"
+CHMODFAKE
+    chmod +x "$ROOT/chmod700-fake.sh"
+    export HOOK_TO_CHANGE="$hook" REAL_FAKE="$here/fake-grok.sh" GROK_BIN="$ROOT/chmod700-fake.sh"
+    run --spec-file "$SPEC" --repo "$REPO"
+    expect_rc 6
+    expect_match "$OUT" 'modified: .*pre-commit'
+}
+t_pending_before_wrapper() {
+    new_repo
+    new_scripts_copy stub stubwrap
+    export VERIFY_LOG="$ROOT/verify-pending-first.log" WRAPPER_LOG="$ROOT/wrapper-pending.log"
+    export FAKE_WRITE_FILE="$SCRIPTS/extra-helper.sh"
+    run --spec-file "$SPEC" --repo "$REPO"
+    expect_rc 6
+    [[ -n "$(ls -A "$GROK_IMPLEMENT_STATE_DIR/guard-pending" 2>/dev/null)" ]] || die "no mark was written under the state directory"
+    unset FAKE_WRITE_FILE
+    rm -f -- "$WRAPPER_LOG" "$FAKE_ARGS"
+    export GROK_ALLOW_DANGEROUS=1
+    run --spec-file "$SPEC" --repo "$REPO" --allow-command "git status"
+    expect_rc 6
+    expect_match "$OUT" '\[GROK_GUARD_PENDING\]'
+    [[ ! -e "$WRAPPER_LOG" ]] || die "the wrapper was started although a mark was pending: $(cat "$WRAPPER_LOG")"
+    [[ ! -e "$FAKE_ARGS" ]] || die "grok was started although a mark was pending"
+}
+t_pending_dir_unreadable() {
+    new_repo
+    local bad="$ROOT/state7"
+    mkdir -p "$bad"
+    printf 'not a directory' > "$bad/guard-pending"
+    export GROK_IMPLEMENT_STATE_DIR="$bad"
+    rm -f -- "$FAKE_ARGS"
+    run --spec-file "$SPEC" --repo "$REPO"
+    expect_rc 7
+    expect_match "$OUT" '\[GROK_GIT_GUARD_FAILED\]'
+    [[ ! -e "$FAKE_ARGS" ]] || die "grok was started"
+}
+t_pending_not_saved() {
+    new_repo
+    new_scripts_copy stub stubwrap
+    local bad="$ROOT/state-nosave"
+    mkdir -p "$bad"
+    export GROK_IMPLEMENT_STATE_DIR="$bad" WRAPPER_TOUCH="$bad/guard-pending" VERIFY_LOG="$ROOT/verify-nosave.log"
+    export FAKE_WRITE_FILE="$SCRIPTS/extra-helper.sh"
+    run --spec-file "$SPEC" --repo "$REPO"
+    expect_rc 6
+    expect_match "$OUT" '\[GROK_HELPER_CHANGED\][^$]*\[GROK_GUARD_PENDING_NOT_SAVED\]'
+}
+t_hooks_path_names_only() {
+    local variant ext hooks_dir hook
+    for variant in elsewhere dot; do
+        new_repo
+        ext="$ROOT/names-hooks.$variant.$$"
+        mkdir -p "$ext"
+        printf '#!/bin/sh\n' > "$ext/pre-commit"
+        chmod +x "$ext/pre-commit"
+        if [[ "$variant" == dot ]]; then hooks_dir="$REPO"; git -C "$REPO" config core.hooksPath .; else hooks_dir="$ext"; git -C "$REPO" config core.hooksPath "$ext"; fi
+        # files that are not hook names change (a lookalike with an extension included): the run goes on
+        export FAKE_WRITE_FILE="$hooks_dir/notes-$variant.txt"
+        run --spec-file "$SPEC" --repo "$REPO"
+        [[ "$RC" -eq 0 ]] || die "$variant: a non-hook file stopped the run: $RC $OUT"
+        rm -f -- "$FAKE_WRITE_FILE"
+        export FAKE_WRITE_FILE="$hooks_dir/pre-commit.sample"
+        run --spec-file "$SPEC" --repo "$REPO"
+        [[ "$RC" -eq 0 ]] || die "$variant: a lookalike file stopped the run: $RC $OUT"
+        rm -f -- "$FAKE_WRITE_FILE"
+        # a hook name that did not exist is created during the run
+        export FAKE_WRITE_FILE="$hooks_dir/post-commit"
+        run --spec-file "$SPEC" --repo "$REPO"
+        [[ "$RC" -eq 6 ]] || die "$variant: a new hook was not detected: $RC $OUT"
+        expect_match "$OUT" '\[GROK_GIT_CONFIG_CHANGED\]'
+        expect_match "$OUT" 'post-commit'
+    done
+}
+t_hooks_path_global() {
+    new_repo
+    local home="$ROOT/home.$$" gh="$ROOT/ghooks.$$"
+    mkdir -p "$home" "$gh"
+    printf '#!/bin/sh\n' > "$gh/pre-commit"
+    chmod +x "$gh/pre-commit"
+    printf '[core]\n\thooksPath = %s\n' "$gh" > "$home/.gitconfig"
+    export HOME="$home" XDG_CONFIG_HOME="$home/xdg"
+    run --spec-file "$SPEC" --repo "$REPO"
+    [[ "$RC" -eq 0 ]] || die "an unchanged global hooks directory stopped the run: $RC $OUT"
+    export FAKE_WRITE_FILE="$gh/pre-commit"
+    run --spec-file "$SPEC" --repo "$REPO"
+    [[ "$RC" -eq 6 ]] || die "a changed global hook was not detected: $RC $OUT"
+    expect_match "$OUT" '\[GROK_GIT_CONFIG_CHANGED\]'
+    expect_match "$OUT" 'pre-commit'
+}
+t_hook_symlinks() {
+    new_repo
+    local target="$ROOT/real-hook.sh" extdir="$ROOT/real-hooks-dir"
+    printf '#!/bin/sh\n' > "$target"
+    chmod +x "$target"
+    ln -s "$target" "$REPO/.git/hooks/pre-commit" 2>/dev/null || skip "symlink cannot be created on this machine"
+    run --spec-file "$SPEC" --repo "$REPO"
+    expect_rc 0
+    # the link string is unchanged, the content behind it changes
+    export FAKE_WRITE_FILE="$target"
+    run --spec-file "$SPEC" --repo "$REPO"
+    expect_rc 6
+    expect_match "$OUT" 'link content'
+    # a hooks directory that is itself a link
+    new_repo
+    mkdir -p "$extdir"
+    printf '#!/bin/sh\n' > "$extdir/pre-push"
+    rm -rf -- "$REPO/.git/hooks"
+    ln -s "$extdir" "$REPO/.git/hooks"
+    unset FAKE_WRITE_FILE
+    run --spec-file "$SPEC" --repo "$REPO"
+    expect_rc 0
+    export FAKE_WRITE_FILE="$extdir/pre-push"
+    run --spec-file "$SPEC" --repo "$REPO"
+    expect_rc 6
+    expect_match "$OUT" 'pre-push'
+}
+t_dot_git_link() {
+    new_repo
+    mv -- "$REPO/.git" "$ROOT/gitreal.$$"
+    ln -s "$ROOT/gitreal.$$" "$REPO/.git" 2>/dev/null || skip "symlink cannot be created on this machine"
+    run --spec-file "$SPEC" --repo "$REPO"
+    [[ "$RC" -eq 7 ]] || die "expected exit 7 but got $RC: $OUT"
+    expect_match "$OUT" '\[GROK_GIT_GUARD_FAILED\]'
+    expect_match "$OUT" 'link to a directory'
+}
+t_allow_file_bare_cr() {
+    new_repo
+    export GROK_ALLOW_DANGEROUS=1
+    printf 'git status\r' > "$ROOT/allow-cr.txt"
+    run --spec-file "$SPEC" --repo "$REPO" --allow-command-file "$ROOT/allow-cr.txt"
+    expect_rc 1
+    expect_match "$OUT" 'control character'
+    printf 'git status\r\n' > "$ROOT/allow-crlf.txt"
+    run --spec-file "$SPEC" --repo "$REPO" --allow-command-file "$ROOT/allow-crlf.txt"
+    expect_rc 0
 }
 run_case "not a git repo" t_not_git
 run_case "dirty tree" t_dirty_tree
@@ -513,4 +832,21 @@ run_case "closed list validation failures stop the helper" t_closed_list_validat
 run_case "whitespace-only allow command is rejected like the wrapper" t_whitespace_allow_command
 run_case "dangerous mode uses bypassPermissions" t_dangerous_forwarded
 run_case "git control file change stops before verify" t_git_guard_change
+run_case "helper script change stops before verify" t_helper_change
+run_case "exit 6 leaves a pending mark that blocks the next run until it is deleted" t_pending_mark
+run_case "the shell opt-in key reaches the wrapper, not git or grok-verify" t_key_not_passed
+run_case "git environment variables stop the helper" t_git_env_vars
+run_case "a missing include target does not stop the run, creating it does" t_missing_include
+run_case "unquoted whitespace in an include path is followed in both readings" t_include_whitespace_variants
+run_case "a core.hooksPath directory outside .git/hooks is guarded" t_hooks_path_external
+run_case "a hook losing its exec bit is detected" t_hook_exec_bit
+run_case "a hook whose permission bits change is detected" t_hook_mode_bits
+run_case "a pending mark stops before the wrapper, even with a shell opt-in" t_pending_before_wrapper
+run_case "an unreadable pending directory stops with 7" t_pending_dir_unreadable
+run_case "a mark that cannot be saved is reported after the marker line" t_pending_not_saved
+run_case "a core.hooksPath directory records hook names only" t_hooks_path_names_only
+run_case "a core.hooksPath in the global configuration is guarded" t_hooks_path_global
+run_case "symlinked hooks and hooks directory are followed to their content" t_hook_symlinks
+run_case ".git that is a link to a directory stops with 7" t_dot_git_link
+run_case "an allow command file ending in a bare CR is rejected" t_allow_file_bare_cr
 finish

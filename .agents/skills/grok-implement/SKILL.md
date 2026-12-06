@@ -10,8 +10,8 @@ description: Grok CLIを実装担当として明示的に起動し、cleanなGit
 ## 実行前チェック
 
 1. 対象は現在の作業ディレクトリのリポジトリ（ユーザーが作業中のプロジェクト）とし、それがGitリポジトリであることを確認する。委任のためにリポジトリを新規作成しない。
-2. `git status --short` でclean treeを確認する。既存変更があれば停止し、勝手にstash、破棄、上書きしない。同一セッションの2回目以降は継続委任を使う。
-3. 現在の `HEAD`、ブランチ、statusを記録する。
+2. clean tree の確認は helper が行う(既存変更があれば `[GROK_IMPLEMENT_ERROR] Working tree is not clean.` で止まる。勝手にstash、破棄、上書きしない)。helper を呼ぶ前に、自分で `git status` などの git コマンドを動かさない。前回の委任が終了コード 6 で止まっていた場合、helper は git の設定を読むコマンドを動かす前に `[GROK_GUARD_PENDING]` で止めるが、呼び出し元が先に git を動かすとその保護が効かない。同一セッションの2回目以降は継続委任を使う。
+3. `HEAD` とブランチの記録が必要なら、helper が終了コード 0 で終わった後に行う。helper の実行中と、終了コード 6 / 7 で止まった後は、git コマンドを動かさない(下の終了コード 6 / 7 の説明に従う)。
 4. タスク、変更可能範囲、変更禁止範囲、受け入れ条件、実行すべきテストをUTF-8の一時仕様ファイルへ具体的に記述する。シェルは既定で渡さない。テストは呼び出し元が実行する。ユーザーがその依頼で、実行するコマンドを明示したときだけ、下の opt-in を付ける。「テストが通るまで直して」だけでは付けない。
 5. コミット、push、PR作成、依存追加、破壊的操作を許可しない。呼び出し元が grok に `--yolo` や `--permission-mode bypassPermissions` を直接渡すことはしない。承認なしのシェルが必要なときだけ、helper の `-DangerouslySkipPermissions` を使う。許可するコマンドが特定できないときは、dangerous にせずユーザーに確認する。
 6. 画像生成、画像編集、動画生成、動画編集を含む依頼では、仕様を書く前に「画像・動画の生成・編集」を行う。
@@ -71,7 +71,16 @@ dangerous でない許可リストは閉じたリストで、wrapper が補集�
 
 コマンドを限定できないときは `-DangerouslySkipPermissions` / `--dangerously-skip-permissions` を、同じ環境変数と一緒に使う。不明なまま dangerous にはしない。読み取りと編集の deny、commit / push の禁止は残る。Windows の `--sandbox` はシェルの書き込みを閉じ込めない。ユーザーの permission allow は空に固定できず、シェルツールを渡したあとはマージされ得る。
 
-呼び出し元は検収を省略しない。`.git/hooks` と `.git/config` は `git diff` に出ない。helper はこれらの改ざんを、git を呼ばずに見る。記録できなければ終了コード 7 の `[GROK_GIT_GUARD_FAILED]`、変化があれば検収せず終了コード 6 の `[GROK_GIT_CONFIG_CHANGED]`。`core.hooksPath` で `.git/hooks` の外にある hooks は、このガードの外である。
+呼び出し元は検収を省略しない。`.git/hooks` と `.git/config` は `git diff` に出ない。helper はこれらの改ざんと、helper 自身のスクリプト一式(同じディレクトリのファイル。スキルを対象リポジトリの `.claude/skills/` や `.agents/skills/` に置くと、委任先が編集できる場所にある。wrapper は `Edit(**/.claude/skills/**)` と `Edit(**/.agents/skills/**)` も拒否する)の改ざんを、git を呼ばずに見る。終了コードの意味は次のとおり。
+
+- 7 `[GROK_GIT_GUARD_FAILED]`: 事前の記録に失敗した(`.git` がディレクトリへのリンクのとき、`git config --get core.hooksPath` の失敗、印のディレクトリが読めないときを含む)。grok は起動していない。
+- 6 `[GROK_GIT_CONFIG_CHANGED]`: 事後の比較で、`.git/config`、include の対象、hooks(リンク先の内容、`core.hooksPath` の指す先の hook 名のファイル、グローバル設定の `core.hooksPath` を含む)に差分があった。事後の読み取りに失敗したときも 6 だが、メッセージは「確認できなかった」になる(変更されたとは限らない)。
+- 6 `[GROK_HELPER_CHANGED]`: helper のディレクトリのファイルが増減・変更された(メッセージに変わったファイル名)。検収は起動していない。変更は作業ツリーに残る。
+- 6 `[GROK_GUARD_PENDING]`: 以前の 6 の印(ユーザーごとの固定の場所。Windows は `%LOCALAPPDATA%\add_grokcli\guard-pending\`、bash 版は `${XDG_STATE_HOME:-$HOME/.local/state}/add_grokcli/guard-pending/`)が残っている。リポジトリのルートを求める `git rev-parse` の1回以外は、wrapper も git も動かさずに止まる。セッションと snapshot は作られない(印のディレクトリが読めない 7、helper 自身の事前記録の失敗の 7 も同じ)。印に何が検出されたかが書いてある。git を使わずに `.git/config`、hooks、include 先、helper のディレクトリをファイルとして読んで確認し、復旧したら、メッセージが示す印のファイル(絶対パス)を削除して再実行する。確認するまで、リポジトリで git コマンドを動かさない。
+- 6 の直後に `[GROK_GUARD_PENDING_NOT_SAVED]` が出たときは、印を保存できていない。次回の起動が印で止まる保証は無いので、git を動かす前に手で確認する。印のディレクトリが読めないときは 7 で止まる。
+- 1 `[GROK_IMPLEMENT_ERROR]`(`GIT_DIR`、`GIT_COMMON_DIR`、`GIT_WORK_TREE`、`GIT_CONFIG`、`GIT_CONFIG_GLOBAL`、`GIT_CONFIG_SYSTEM`、`GIT_CONFIG_COUNT`、`GIT_CONFIG_KEY_*` などが設定されている): ガードが実効設定を追えないので何も起動しない。変数を外して再実行する。
+
+初回は事前のガードより前にセッションと snapshot が作られるので、6 / 7 でもセッションファイルと snapshot は残る。6 のときセッションは更新されない。ガードの限界: submodule の設定と、グローバル / システム設定の include の先が作業ツリーの中にあるときのそのファイルの内容は対象外。`GROK_ALLOW_DANGEROUS` は helper が wrapper を起動する子プロセスにだけ渡し、git と検収スクリプトには渡さない。
 
 ## 呼び出し元が回すループ
 
@@ -83,6 +92,7 @@ dangerous でない許可リストは閉じたリストで、wrapper が補集�
 
 ## 独立検収
 
+0. helper が終了コード 6 または 7 で止まった場合は、独立検収に進まない。git コマンドを動かさず、上の終了コード 6 / 7 の説明にある手順(ファイルとして読んで確認、復旧、印の削除)を先に済ませる。以下の git を使う確認は、それ以外の終了コードのときだけ行う。
 1. helperの成功申告を根拠に完了扱いしない。
 2. 実行前snapshotと比較し、`git status --short`、`git diff --stat`、`git diff` を自分で確認する。
 3. 依頼外変更、秘密情報、依存追加、危険なコマンド、テスト弱体化を検査する。

@@ -53,7 +53,7 @@ def is_protected(rel):
 TIER1_FILES = {".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".cursor/hooks.json",
                ".cursor/mcp.json", ".grok/config.toml", ".grok/sandbox.toml", ".codex/config.toml",
                ".gemini/settings.json", ".vscode/tasks.json", ".vscode/launch.json"}
-TIER1_PREFIXES = (".grok/hooks/", ".github/workflows/")
+TIER1_PREFIXES = (".grok/hooks/", ".github/workflows/", ".claude/skills/", ".agents/skills/")
 TIER2_DIRS = (".claude/", ".grok/", ".agents/", ".codex/", ".cursor/", ".gemini/", ".github/", ".vscode/")
 TIER2_NAMES = {"agents.md", "claude.md", "claude.local.md", "gemini.md", ".cursorrules"}
 def is_host_config(rel):

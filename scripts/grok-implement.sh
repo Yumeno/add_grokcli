@@ -2,6 +2,12 @@
 # Bash port of grok-implement.ps1. Requires python3, git, grok-wrapper.sh and grok-verify.sh.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# The shell opt-in key is taken out of this process's environment at once. It is handed only to the process that
+# starts the wrapper (the pre-check and the real run); git and grok-verify never see it.
+danger_key_set=0
+danger_key=""
+if [[ -n "${GROK_ALLOW_DANGEROUS+x}" ]]; then danger_key_set=1; danger_key="$GROK_ALLOW_DANGEROUS"; fi
+unset GROK_ALLOW_DANGEROUS
 spec_file=""
 repo=""
 attachments=()
@@ -55,7 +61,114 @@ fail() { printf '[GROK_IMPLEMENT_ERROR] %s\n' "$1"; printf 'Error: %s\n' "$1" >&
 [[ -n "$spec_file" && ! -f "$spec_file" ]] && fail "Spec file not found: $spec_file"
 [[ -n "$repo" && -d "$repo" ]] || fail "Repository not found: $repo"
 [[ "$timeout" =~ ^[1-9][0-9]*$ ]] || fail "Timeout must be greater than zero."
-# Validate shell opt-in before git, snapshot, or lock. The wrapper owns the real checks.
+# Environment variables that change which configuration or repository Git reads. The git guard follows the files
+# under .git and the include chain from there, so it cannot follow the effective configuration through these.
+git_env_names=""
+for _name in $(compgen -e); do
+    case "$_name" in
+        GIT_DIR|GIT_COMMON_DIR|GIT_WORK_TREE|GIT_CONFIG|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_CONFIG_COUNT|GIT_CONFIG_PARAMETERS|GIT_CONFIG_KEY_*|GIT_CONFIG_VALUE_*)
+            git_env_names="${git_env_names:+$git_env_names, }$_name" ;;
+    esac
+done
+[[ -z "$git_env_names" ]] || fail "Git environment variables that change which configuration or repository Git reads are set ($git_env_names). The git guard cannot follow the effective configuration through them, so nothing was started. Unset them and run again."
+command -v python3 >/dev/null 2>&1 || fail "python3 is required"
+# Source shared by the pre-checks below and the main script (passed in as an argument): the helper's own directory is
+# recorded before anything is delegated and compared after grok exits, before grok-verify is started (the delegate can
+# usually edit it when the skill is installed inside the target repository; entry format: file <sha256> | symlink
+# <target> | dir | other), and the pending mark of an earlier run that stopped with exit 6 (see below).
+IFS= read -r -d '' helper_py <<'HPY' || true
+import datetime, hashlib, os, re, stat, sys
+def helper_dir_state(directory):
+    def digest(path):
+        h = hashlib.sha256()
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    state = {}
+    for name in sorted(os.listdir(directory)):
+        path = os.path.join(directory, name)
+        mode = os.lstat(path).st_mode
+        if stat.S_ISLNK(mode):
+            state[name] = "symlink " + os.readlink(path)
+            if os.path.isfile(path):
+                try:
+                    state[name + " (link content)"] = "file " + digest(path)
+                except OSError:
+                    state[name + " (link content)"] = "missing"
+            else:
+                state[name + " (link content)"] = "missing" if not os.path.exists(path) else "dir"
+        elif stat.S_ISDIR(mode):
+            state[name] = "dir"
+        elif stat.S_ISREG(mode):
+            state[name] = "file " + digest(path)
+        else:
+            state[name] = "other"
+    return state
+# Pending mark. When a run stops with exit 6 (a Git control file or a helper script changed, or that could not be
+# confirmed), the working tree is left as is and any later git command could execute what was planted. So a mark is
+# left in a fixed per-user directory outside the repository (${XDG_STATE_HOME:-$HOME/.local/state}/add_grokcli/guard-pending,
+# or GROK_IMPLEMENT_STATE_DIR/guard-pending when that is set: for tests), one file per repository root. The next helper
+# start looks for it right after it has found the root (the only git command run before) and stops (exit 6) until the
+# person has checked the files by hand and deleted the mark. A directory that cannot be read stops with exit 7.
+def pending_dir():
+    base = os.environ.get("GROK_IMPLEMENT_STATE_DIR")
+    if base:
+        if not os.path.isabs(base):
+            raise RuntimeError("GROK_IMPLEMENT_STATE_DIR must be an absolute path: %s" % base)
+    else:
+        state_home = os.environ.get("XDG_STATE_HOME")
+        if not state_home or not os.path.isabs(state_home):
+            home = os.environ.get("HOME")
+            if not home:
+                raise RuntimeError("HOME is not set, so the directory for the pending marks is unknown")
+            state_home = os.path.join(home, ".local", "state")
+        base = os.path.join(state_home, "add_grokcli")
+    return os.path.join(base, "guard-pending")
+def pending_mark_path(root):
+    real = os.path.realpath(root)
+    digest = hashlib.sha256(os.path.normcase(real).encode("utf-8", "surrogateescape")).hexdigest()[:32]
+    return os.path.join(pending_dir(), digest + ".txt")
+def pending_cli(root, helper_directory):
+    sys.stdout.reconfigure(encoding="utf-8", newline="\n", line_buffering=True)
+    sys.stderr.reconfigure(encoding="utf-8", newline="\n", line_buffering=True)
+    try:
+        directory = pending_dir()
+        mark = pending_mark_path(root)
+        try:
+            os.listdir(directory)
+        except FileNotFoundError:
+            return 0
+        try:
+            os.lstat(mark)
+        except FileNotFoundError:
+            return 0
+    except Exception as exc:
+        print("GROK: guard: cannot check the pending marks: %s" % exc, file=sys.stderr)
+        print("[GROK_GIT_GUARD_FAILED] The directory for the pending marks could not be read, so nothing was started and no further git command was run. %s" % exc)
+        return 7
+    try:
+        with open(mark, encoding="utf-8", errors="replace") as handle:
+            detail = " | ".join(handle.read().strip().splitlines())
+    except OSError:
+        detail = "(the mark could not be read)"
+    print("GROK: guard pending: %s" % mark, file=sys.stderr)
+    print("[GROK_GUARD_PENDING] An earlier run on this repository stopped with exit 6 and has not been cleared, so nothing was started (the only git command run was the one that finds the repository root). Recorded: %s. Git commands read the repository configuration and can run what a delegate planted there. First read .git/config, config.worktree, the files they include, .git/hooks (or the directory core.hooksPath names) and the helper scripts directory (%s) as plain files, without git. Once you have checked them or restored them, delete this file and run again: %s" % (detail, helper_directory, mark))
+    return 6
+def write_pending_mark(root, marker, details):
+    lines = ["marker=%s" % marker, "root=%s" % os.path.realpath(root), "time=%s" % datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")]
+    lines += ["detail=" + re.sub(r"\r?\n", r"\\n", item) for item in details]
+    try:
+        mark = pending_mark_path(root)
+        os.makedirs(os.path.dirname(mark), exist_ok=True)
+        with open(mark, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as handle:
+            handle.write("\n".join(lines) + "\n")
+    except Exception as exc:
+        print("GROK: guard: could not write the pending mark: %s" % exc, file=sys.stderr)
+        print("[GROK_GUARD_PENDING_NOT_SAVED] The pending mark could not be saved (%s), so the next run is not guaranteed to stop on this mark. Before running any git command in this repository, check .git/config, config.worktree, the files they include, .git/hooks (or the directory core.hooksPath names) and the helper scripts directory as plain files, without git." % exc)
+HPY
+# Validate shell opt-in before git status, snapshot, or lock (after the root lookup, the pending-mark check and the
+# helper hash). The wrapper owns the real checks.
 # A value it must reject is passed through unchanged. An unexpected acceptance is still refused.
 shell_opt_in=0
 [[ "$allow_command_set" -eq 1 || "$allow_command_file_set" -eq 1 || "$dangerous" -eq 1 ]] && shell_opt_in=1
@@ -64,17 +177,20 @@ if [[ "$close_session" -eq 1 && ( "$shell_opt_in" -eq 1 || "$allow_web" -eq 1 ) 
 fi
 allow_run_file=""
 allow_passthrough=0
-cleanup_allow() { [[ -n "${allow_run_file:-}" ]] && rm -f -- "$allow_run_file"; }
+# The EXIT trap must return 0: under set -e a failing trap would replace the exit code of the run.
+cleanup_allow() { if [[ -n "${allow_run_file:-}" ]]; then rm -f -- "$allow_run_file"; fi; return 0; }
 trap cleanup_allow EXIT
+# Order: argument format checks (inside this helper) -> Git environment variables -> the root (one rev-parse) ->
+# the pending mark -> the hash of the helper's directory -> the wrapper's pre-check of the shell opt-in. While a mark
+# is pending, neither the wrapper nor any other git command is started.
 if [[ "$shell_opt_in" -eq 1 ]]; then
-    command -v python3 >/dev/null 2>&1 || fail "python3 is required"
     allow_prep="$(python3 - "$allow_command_set" "$allow_command" "$allow_command_file_set" "$allow_command_file" <<'PY'
 import os, sys, unicodedata, uuid, tempfile
 cmd_set, cmd, file_set, file_path = sys.argv[1:5]
 cmd_set = cmd_set == "1"
 file_set = file_set == "1"
 def bad_text(value):
-    if "\ufeff" in value:
+    if "﻿" in value:
         return True
     return any(unicodedata.category(ch) == "Cc" for ch in value)
 cmd_ok = cmd_set and len(cmd) > 0 and not cmd.isspace() and not bad_text(cmd)
@@ -94,7 +210,7 @@ if cmd_set:
     temp_text = cmd + "\n"
 if file_set:
     body = file_text
-    if cmd_set and body.startswith("\ufeff"):
+    if cmd_set and body.startswith("﻿"):
         body = body[1:]
     temp_text += body
 path = os.path.join(tempfile.gettempdir(), "grok-allow-" + uuid.uuid4().hex + ".txt")
@@ -103,18 +219,42 @@ with open(path, "w", encoding="utf-8", newline="") as handle:
 print(path)
 PY
 )" || fail "Could not prepare the allow-command file."
+    if [[ "$allow_prep" == "PASSTHROUGH" ]]; then allow_passthrough=1; else allow_run_file="$allow_prep"; fi
+fi
+root="$(git -C "$repo" -c core.excludesFile= rev-parse --show-toplevel 2>/dev/null)" || fail "Target is not a Git working tree"
+[[ -n "$root" ]] || fail "Target is not a Git working tree"
+if [[ "$close_session" -eq 0 ]]; then
+    pending_code=0
+    python3 -c "$helper_py
+import sys
+sys.exit(pending_cli(sys.argv[1], sys.argv[2]))" "$root" "$here" || pending_code=$?
+    [[ "$pending_code" -eq 0 ]] || exit "$pending_code"
+fi
+helper_before=""
+if [[ "$close_session" -eq 0 ]]; then
+    helper_before="$(python3 -c "$helper_py
+import json, sys
+print(json.dumps(helper_dir_state(sys.argv[1]), sort_keys=True))" "$here" 2>&1)" || {
+        printf 'GROK: helper guard: cannot record the helper scripts: %s\n' "$helper_before" >&2
+        printf '[GROK_GIT_GUARD_FAILED] The state of the helper'"'"'s own scripts could not be recorded, so nothing was started. %s\n' "$helper_before"
+        exit 7
+    }
+fi
+if [[ "$shell_opt_in" -eq 1 ]]; then
     validate_args=()
-    if [[ "$allow_prep" == "PASSTHROUGH" ]]; then
-        allow_passthrough=1
+    if [[ "$allow_passthrough" -eq 1 ]]; then
         [[ "$allow_command_set" -eq 1 ]] && validate_args+=(--allow-command "$allow_command")
         [[ "$allow_command_file_set" -eq 1 ]] && validate_args+=(--allow-command-file "$allow_command_file")
     else
-        allow_run_file="$allow_prep"
         validate_args+=(--allow-command-file "$allow_run_file")
     fi
     [[ "$dangerous" -eq 1 ]] && validate_args+=(--dangerously-skip-permissions)
     set +e
-    bash "$here/grok-wrapper.sh" --validate-exec-opt-in-only ${validate_args+"${validate_args[@]}"}
+    if [[ "$danger_key_set" -eq 1 ]]; then
+        GROK_ALLOW_DANGEROUS="$danger_key" bash "$here/grok-wrapper.sh" --validate-exec-opt-in-only ${validate_args+"${validate_args[@]}"}
+    else
+        bash "$here/grok-wrapper.sh" --validate-exec-opt-in-only ${validate_args+"${validate_args[@]}"}
+    fi
     validate_code=$?
     set -e
     if [[ "$validate_code" -ne 0 ]]; then
@@ -124,16 +264,19 @@ PY
         fail "The allow command options were not accepted."
     fi
 fi
-root="$(git -C "$repo" -c core.excludesFile= rev-parse --show-toplevel 2>/dev/null)" || fail "Target is not a Git working tree"
-[[ -n "$root" ]] || fail "Target is not a Git working tree"
-command -v python3 >/dev/null 2>&1 || fail "python3 is required"
 bash_bin="${BASH:-bash}"
 # exec replaces this process, so the EXIT trap must not delete the allow file the child still needs.
 trap - EXIT
-exec python3 - "$here" "$root" "$spec_file" "$model" "$timeout" "$session" "$close_session" "$adopt" "$allow_media" "$allow_mcp" "$allow_web" "$dangerous" "$allow_run_file" "$bash_bin" "$attachment_list" ${attachments+"${attachments[@]}"} <<'PY'
+# The key goes to the Python process in its environment (not in its command line) and is removed from there at once.
+GROK_IMPLEMENT_KEY_PASSTHROUGH="$danger_key" exec python3 - "$here" "$root" "$spec_file" "$model" "$timeout" "$session" "$close_session" "$adopt" "$allow_media" "$allow_mcp" "$allow_web" "$dangerous" "$allow_run_file" "$bash_bin" "$attachment_list" "$danger_key_set" "$helper_before" "$helper_py" ${attachments+"${attachments[@]}"} <<'PY'
 import atexit, datetime, hashlib, json, os, re, shutil, stat, subprocess, sys, tempfile, uuid
-here, root, spec_file, model, timeout, session, close_session, adopt, allow_media, allow_mcp, allow_web, dangerous, allow_file, bash_bin, attachment_list = sys.argv[1:16]
-attachments = sys.argv[16:]
+here, root, spec_file, model, timeout, session, close_session, adopt, allow_media, allow_mcp, allow_web, dangerous, allow_file, bash_bin, attachment_list, danger_key_set, helper_before_json, helper_py_source = sys.argv[1:19]
+attachments = sys.argv[19:]
+danger_key_set = danger_key_set == "1"
+# The key arrived in the environment, not in the command line. It is taken out of the environment at once, so git and
+# grok-verify never inherit it; it is handed only to the process that starts the wrapper (run_bash with_key).
+danger_key = os.environ.pop("GROK_IMPLEMENT_KEY_PASSTHROUGH", "")
+exec(helper_py_source)
 close_session = close_session == "1"
 adopt = adopt == "1"
 allow_media = allow_media == "1"
@@ -283,8 +426,15 @@ def write_session(path, snap, round_no, owned_list, grok_session_id):
     data = {"version": 1, "repo": root, "snapshot": snap, "round": round_no, "owned": list(owned_list), "grok_session": grok_session_id}
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         json.dump(data, handle, indent=2, ensure_ascii=False)
-def run_bash(script, *args):
-    return subprocess.run([shutil.which("bash") or bash_bin, os.path.join(here, script), *args])
+def run_bash(script, *args, with_key=False):
+    # The opt-in key goes only to the process that starts the wrapper (with_key). git and grok-verify never get it.
+    env = dict(os.environ)
+    env.pop("GROK_ALLOW_DANGEROUS", None)
+    if with_key and danger_key_set:
+        env["GROK_ALLOW_DANGEROUS"] = danger_key
+    return subprocess.run([shutil.which("bash") or bash_bin, os.path.join(here, script), *args], env=env)
+
+# The pending mark (check before the first git command, write after exit 6) is in the shared source above.
 
 session_path = ""
 sidecar = ""
@@ -365,10 +515,15 @@ def _guard_space(ch):
     return ch in (" ", "\t", "\n", "\r")
 def _config_includes(text):
     # Mirrors git's config.c the same way grok-implement.ps1 does. includeIf conditions are not evaluated.
+    # Returns (include.path values, core.hooksPath values). Unquoted whitespace inside a value is kept as typed by
+    # newer git and turned into one space per character by older git (checked: git 2.56 keeps a tab, git 2.43 writes
+    # a space). Both readings are returned when they differ, and both are followed.
     n = len(text)
     i = 0
     isinc = False
+    iscore = False
     result = []
+    hooks_paths = []
     while i < n:
         c = text[i]
         if _guard_space(c):
@@ -429,6 +584,7 @@ def _config_includes(text):
             section = "".join(sec).lower()
             first = section.split(".", 1)[0]
             isinc = first in ("include", "includeif")
+            iscore = first == "core"
             continue
         if not re.match(r"[A-Za-z]", c):
             raise RuntimeError("bad config line")
@@ -447,8 +603,9 @@ def _config_includes(text):
             raise RuntimeError("bad config line")
         i += 1
         val = []
+        raw = []
+        pend = []
         quote = False
-        spaces = 0
         comment = False
         while True:
             if i >= n:
@@ -464,14 +621,15 @@ def _config_includes(text):
                 continue
             if not quote and _guard_space(c):
                 if val:
-                    spaces += 1
+                    pend.append(c)
                 continue
             if not quote and c in (";", "#"):
                 comment = True
                 continue
-            while spaces > 0:
-                val.append(" ")
-                spaces -= 1
+            if pend:
+                raw.extend(pend)
+                val.extend(" " * len(pend))
+                pend = []
             if c == "\\":
                 if i >= n:
                     c = "\n"
@@ -484,40 +642,60 @@ def _config_includes(text):
                 if mapped is None:
                     raise RuntimeError("invalid escape sequence")
                 val.append(mapped)
+                raw.append(mapped)
                 continue
             if c == '"':
                 quote = not quote
                 continue
             val.append(c)
+            raw.append(c)
+        target = None
         if isinc and key == "path":
-            result.append("".join(val))
-    return result
-def _resolve_include(value, source):
+            target = result
+        elif iscore and key == "hookspath":
+            target = hooks_paths
+        if target is not None:
+            target.append("".join(val))
+            if "".join(raw) != "".join(val):
+                target.append("".join(raw))
+    return result, hooks_paths
+def _resolve_path(value, base_dir, normalize=True):
+    # normalize=False returns the joined path as written (".." kept), for a caller that resolves links itself
+    # None for a path that cannot be resolved without git's own help (~user/, %(prefix)/, characters the OS
+    # rejects): the caller records that as "unresolved". An empty value, or ~/ without a home directory, raises.
     if not value:
-        raise RuntimeError("empty include path")
+        raise RuntimeError("empty path")
     if value.startswith("~/"):
         home = os.environ.get("HOME") or os.environ.get("USERPROFILE")
         if not home:
-            raise RuntimeError("no home directory for include path %s" % value)
-        return os.path.abspath(os.path.join(home, value[2:]))
-    if value.startswith("~"):
-        raise RuntimeError("unsupported include path (~user): %s" % value)
-    if value.startswith("%(prefix)/"):
-        raise RuntimeError("unsupported include path (%(prefix)): %s" % value)
+            raise RuntimeError("no home directory for path %s" % value)
+        joined = os.path.join(home, value[2:])
+        return os.path.abspath(joined) if normalize else joined
+    if value.startswith("~") or value.startswith("%(prefix)/"):
+        return None
     path = value.replace("/", os.sep)
+    if "\0" in path:
+        return None
     if not os.path.isabs(path):
-        path = os.path.join(os.path.dirname(source), path)
-    return os.path.abspath(path)
-def _hash_file(path):
-    digest = hashlib.sha256()
+        path = os.path.join(base_dir, path)
+    return os.path.abspath(path) if normalize else path
+def _sha_text(raw):
+    return "file " + hashlib.sha256(raw).hexdigest()
+def _read_bytes(path):
+    # only a regular file is opened: opening a FIFO or a device could block the comparison for ever
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise OSError("not a regular file: %s" % path)
     with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    text = digest.hexdigest()
-    if len(text) != 64:
-        raise RuntimeError("hash failed: %s" % path)
-    return "file " + text
-def _guard_entry(path):
+        return handle.read()
+def _mode_text(path):
+    # the permission bits (octal, e.g. 755) of the file itself, the one behind a link: a hook runs only if it is executable
+    return "mode=%o" % (os.stat(path).st_mode & 0o777)
+def _hash_file(path, with_mode=False):
+    result = _sha_text(_read_bytes(path))
+    if with_mode:
+        result += " " + _mode_text(path)
+    return result
+def _guard_entry(path, with_mode=False):
     if is_link(path):
         try:
             target = os.readlink(path)
@@ -529,7 +707,7 @@ def _guard_entry(path):
         raise RuntimeError("unexpected directory: %s" % path)
     if not stat.S_ISREG(mode):
         return "other"
-    return _hash_file(path)
+    return _hash_file(path, with_mode)
 def _add_file_entry(state, key, path):
     state[key] = _guard_entry(path)
     if not is_link(path):
@@ -542,7 +720,64 @@ def _add_file_entry(state, key, path):
     if stat.S_ISDIR(followed.st_mode):
         raise RuntimeError("guarded path is a link to a directory: %s" % path)
     state[key + " (link content)"] = _hash_file(path)
-def _add_config(state, path, depth, ctx):
+def _add_config_file_entry(state, key, path):
+    # Like _add_file_entry for config / config.worktree, but the content is read once: the hash and the parse come from
+    # the same bytes (returned). A link whose target is missing, or one that leads to a directory, is a failure.
+    if is_link(path):
+        state[key] = _guard_entry(path)
+        try:
+            followed = os.stat(path)
+        except OSError:
+            state[key + " (link content)"] = "missing"
+            raise RuntimeError("config file is a link whose target is missing: %s" % path)
+        if stat.S_ISDIR(followed.st_mode):
+            raise RuntimeError("guarded path is a link to a directory: %s" % path)
+        raw = _read_bytes(path)
+        state[key + " (link content)"] = _sha_text(raw)
+        return raw
+    mode = os.lstat(path).st_mode
+    if stat.S_ISDIR(mode):
+        raise RuntimeError("unexpected directory: %s" % path)
+    if not stat.S_ISREG(mode):
+        raise RuntimeError("guarded config file is not a regular file: %s" % path)
+    raw = _read_bytes(path)
+    state[key] = _sha_text(raw)
+    return raw
+def _add_include_target(state, target, depth, ctx):
+    # A target that does not exist is recorded as "missing", one that cannot be opened as "unreadable", a directory
+    # as "directory": git ignores a missing include without a word, so none of these stops the run, but a later
+    # change (grok creating the file) shows up as a difference. The content is read once: the hash and the parse
+    # come from the same bytes.
+    if not os.path.lexists(target):
+        state[target] = "missing"
+        return
+    raw = None
+    try:
+        if is_link(target):
+            state[target] = _guard_entry(target)
+            try:
+                followed = os.stat(target)
+            except OSError:
+                state[target + " (link content)"] = "missing"
+                return
+            if stat.S_ISDIR(followed.st_mode):
+                state[target + " (link content)"] = "directory"
+                return
+            raw = _read_bytes(target)
+            state[target + " (link content)"] = _sha_text(raw)
+        elif os.path.isdir(target):
+            state[target] = "directory"
+            return
+        else:
+            kind = os.lstat(target).st_mode
+            raw = _read_bytes(target)
+            state[target] = _sha_text(raw) if stat.S_ISREG(kind) else "other"
+    except OSError:
+        state[target] = "unreadable"
+        return
+    _add_config(state, target, depth + 1, ctx, raw)
+def _add_config(state, path, depth, ctx, raw):
+    # parses the bytes of an already recorded config file, records every include target and collects core.hooksPath values
     if depth > 10:
         raise RuntimeError("config include nesting is deeper than 10 at %s" % path)
     full = os.path.abspath(path)
@@ -551,58 +786,133 @@ def _add_config(state, path, depth, ctx):
     if full in ctx["done"]:
         return
     ctx["stack"].add(full)
-    raw = open(path, "rb").read()
     text = raw.decode("utf-8", "replace").replace("\r\n", "\n")
     if text.startswith("\ufeff"):
         text = text[1:]
     try:
-        includes = _config_includes(text)
+        includes, hooks_paths = _config_includes(text)
     except RuntimeError as exc:
         raise RuntimeError("cannot parse config file %s: %s" % (path, exc))
+    ctx["hooks_paths"].extend(hooks_paths)
     for value in includes:
         try:
-            target = _resolve_include(value, path)
+            target = _resolve_path(value, os.path.dirname(path))
         except RuntimeError as exc:
             raise RuntimeError("cannot resolve include path '%s' in %s: %s" % (value, path, exc))
-        if not os.path.lexists(target):
-            state[target] = "missing"
+        if target is None:
+            state["include '%s' in %s" % (value, path)] = "unresolved"
             continue
-        if is_link(target):
-            state[target] = _guard_entry(target)
-            try:
-                followed = os.stat(target)
-            except OSError:
-                state[target + " (link content)"] = "missing"
-                continue
-            if stat.S_ISDIR(followed.st_mode):
-                raise RuntimeError("included path is not a file: %s" % target)
-            state[target + " (link content)"] = _hash_file(target)
-            _add_config(state, target, depth + 1, ctx)
-        elif os.path.isdir(target):
-            raise RuntimeError("included path is not a file: %s" % target)
-        else:
-            state[target] = _guard_entry(target)
-            _add_config(state, target, depth + 1, ctx)
+        _add_include_target(state, target, depth, ctx)
     ctx["stack"].discard(full)
     ctx["done"].add(full)
+# A link below hooks: the string of the target is recorded, and so is what it points to ("<path> (link content)"):
+# the hash and exec bit of a file, "dir" for a directory (not descended into), "missing" for a dangling or unreadable
+# target. A hook that is executed is the file behind the link, so a change of the target has to show.
+def _add_link_content(state, key, path):
+    try:
+        followed = os.stat(path)
+    except OSError:
+        state[key + " (link content)"] = "missing"
+        return
+    if stat.S_ISDIR(followed.st_mode):
+        state[key + " (link content)"] = "dir"
+        return
+    try:
+        state[key + " (link content)"] = _hash_file(path, True)
+    except OSError:
+        state[key + " (link content)"] = "missing"
+def _add_hook_entry(state, path):
+    state[path] = _guard_entry(path, True)
+    if is_link(path):
+        _add_link_content(state, path, path)
 def _guard_tree(state, directory):
     for name in os.listdir(directory):
         path = os.path.join(directory, name)
         if is_link(path) or not os.path.isdir(path):
-            state[path] = _guard_entry(path)
+            _add_hook_entry(state, path)
         else:
             _guard_tree(state, path)
+# The names git looks for in a hooks directory (githooks(5)). In a directory named by core.hooksPath (outside
+# .git/hooks) git runs <dir>/<hook name> only, so only entries with such a name are recorded, and a hook name with no
+# file is recorded as "absent" (a hook created during the run shows up as a difference). On Windows the name is compared
+# without case and without its extension (pre-commit.exe).
+HOOK_NAMES = ("applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg",
+    "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive", "update",
+    "proc-receive", "post-receive", "post-update", "reference-transaction", "push-to-checkout", "pre-auto-gc",
+    "post-rewrite", "sendemail-validate", "fsmonitor-watchman", "p4-changelist", "p4-prepare-changelist",
+    "p4-post-changelist", "p4-pre-submit", "post-index-change")
+def _hook_key(name):
+    if os.name == "nt":
+        base, ext = os.path.splitext(name)
+        # an executable extension is accepted on Windows; pre-commit.sample or pre-commit.md is not a hook
+        return base.lower() if ext.lower() in ("", ".exe", ".bat", ".cmd", ".com") else name.lower()
+    return name
+def _add_hooks_path_dir(state, directory):
+    if not os.path.lexists(directory):
+        state[directory] = "missing"
+        return
+    try:
+        if is_link(directory):
+            state[directory] = _guard_entry(directory)
+            _add_link_content(state, directory, directory)
+            if state[directory + " (link content)"] != "dir":
+                return
+        elif not os.path.isdir(directory):
+            state[directory] = "not a directory"
+            return
+        else:
+            state[directory] = "dir"
+        names = sorted(os.listdir(directory))
+    except OSError:
+        state[directory + " (children)"] = "missing"
+        return
+    hook_set = set(HOOK_NAMES)
+    for name in names:
+        if _hook_key(name) not in hook_set:
+            continue
+        path = os.path.join(directory, name)
+        try:
+            if is_link(path) or not os.path.isdir(path):
+                _add_hook_entry(state, path)
+            else:
+                state[path] = "dir"
+        except OSError:
+            state[path] = "missing"
+    present = {name.lower() if os.name == "nt" else name for name in names}
+    for hook in HOOK_NAMES:
+        if hook not in present:
+            state[os.path.join(directory, hook)] = "absent"
 def _resolve_dir(base, value):
     path = value
     if not os.path.isabs(path):
         path = os.path.join(base, path)
     return os.path.abspath(path)
-def git_guard_state(repo_root):
+def git_effective_hooks_path(repo_root):
+    # Asked of git itself once, before grok starts (the configuration is trusted at that point): the effective value
+    # of core.hooksPath, including the global and system configuration the file parse does not see. No value (exit 1)
+    # is normal; any other failure stops the run. Returns a list of 0 or 1 raw values.
+    result = subprocess.run(["git", "-C", repo_root, "config", "--get", "core.hooksPath"], capture_output=True)
+    if result.returncode == 1:
+        return []
+    if result.returncode != 0:
+        raise RuntimeError("git config --get core.hooksPath failed with exit %d" % result.returncode)
+    value = result.stdout.decode("utf-8", "surrogateescape")
+    if value.endswith(chr(10)):
+        value = value[:-1]
+    if value.endswith(chr(13)):
+        value = value[:-1]
+    return [value]
+def git_guard_state(repo_root, known_hooks_paths=()):
+    # known_hooks_paths: core.hooksPath values obtained from git before the run (git_effective_hooks_path). After the
+    # run git is not asked again: these directories are checked again, together with the ones the parse of the
+    # configuration files finds then.
     state = {}
-    ctx = {"stack": set(), "done": set()}
+    ctx = {"stack": set(), "done": set(), "hooks_paths": []}
     dot = os.path.join(repo_root, ".git")
     git_dir = dot
-    if not (os.path.isdir(dot) and not is_link(dot)):
+    if is_link(dot) and os.path.isdir(dot):
+        raise RuntimeError(".git is a link to a directory (symbolic link or junction), which the guard cannot follow: %s" % dot)
+    if not os.path.isdir(dot):
         _add_file_entry(state, dot + " (gitdir file)", dot)
         text = open(dot, "rb").read().decode("utf-8", "replace")
         match = re.search(r"(?m)^gitdir:\s*(.+?)\s*$", text)
@@ -629,15 +939,42 @@ def git_guard_state(repo_root):
         for name in ("config", "config.worktree"):
             path = os.path.join(directory, name)
             if os.path.lexists(path):
-                _add_file_entry(state, path, path)
-                _add_config(state, os.path.abspath(path), 0, ctx)
+                raw = _add_config_file_entry(state, path, path)
+                _add_config(state, os.path.abspath(path), 0, ctx, raw)
     hooks = os.path.join(common, "hooks")
     if os.path.lexists(hooks):
-        if is_link(hooks) or not os.path.isdir(hooks):
+        if is_link(hooks):
+            # hooks itself is a link: the target string, and what the link leads to (the files inside it too)
+            state[hooks] = _guard_entry(hooks)
+            _add_link_content(state, hooks, hooks)
+            if state[hooks + " (link content)"] == "dir":
+                _guard_tree(state, hooks)
+        elif not os.path.isdir(hooks):
             state[hooks] = _guard_entry(hooks)
         else:
             state[hooks] = "dir"
             _guard_tree(state, hooks)
+    # core.hooksPath set in any config file that was read: a directory other than .git/hooks is recorded as well
+    # (git resolves a relative value against the directory the hooks run in, the working tree root).
+    default_hooks = os.path.normcase(os.path.abspath(hooks))
+    seen_hooks = []
+    for value in list(known_hooks_paths) + ctx["hooks_paths"]:
+        if not value or value in seen_hooks:   # an empty core.hooksPath names no directory to record
+            continue
+        seen_hooks.append(value)
+        try:
+            target = _resolve_path(value, repo_root, normalize=False)
+        except RuntimeError as exc:
+            raise RuntimeError("cannot resolve core.hooksPath '%s': %s" % (value, exc))
+        if target is None:
+            state["core.hooksPath '%s'" % value] = "unresolved"
+            continue
+        # resolved the way the OS does it (a link is followed before a later ".." is applied), so the directory
+        # recorded is the one git uses; the path reaches realpath as written, not collapsed first
+        target = os.path.realpath(target)
+        if os.path.normcase(target).rstrip("\\/") in (default_hooks.rstrip("\\/"), os.path.normcase(os.path.realpath(hooks)).rstrip("\\/")):
+            continue
+        _add_hooks_path_dir(state, target)
     return state
 def compare_git_guard(before, after):
     changes = []
@@ -708,20 +1045,40 @@ try:
     if dangerous:
         cmd += ["--dangerously-skip-permissions"]
     try:
-        guard_before = git_guard_state(root)
+        known_hooks_paths = git_effective_hooks_path(root)
+        guard_before = git_guard_state(root, known_hooks_paths)
     except Exception as exc:
         print("GROK: git guard: cannot record the Git control files: %s" % exc, file=sys.stderr)
         print("[GROK_GIT_GUARD_FAILED] The state of the files that control Git execution could not be recorded, so grok was not started and no further git command was run. %s" % exc)
         sys.exit(7)
-    wrapper = run_bash("grok-wrapper.sh", *cmd)
+    wrapper = run_bash("grok-wrapper.sh", *cmd, with_key=True)
     try:
-        guard_changes = compare_git_guard(guard_before, git_guard_state(root))
+        guard_changes = compare_git_guard(guard_before, git_guard_state(root, known_hooks_paths))
     except Exception as exc:
         guard_changes = ["unverifiable: %s" % exc]
-    if guard_changes:
-        for change in guard_changes:
-            print("GROK: git guard: %s" % change, file=sys.stderr)
-        print("[GROK_GIT_CONFIG_CHANGED] Files that control Git execution changed during the run, so no git command was run (no verification, no session update; the working tree was left as is). Changed: " + "; ".join(guard_changes))
+    try:
+        helper_changes = compare_git_guard(json.loads(helper_before_json), helper_dir_state(here))
+    except Exception as exc:
+        helper_changes = ["unverifiable: %s" % exc]
+    if guard_changes or helper_changes:
+        mark_details = []
+        if helper_changes:
+            for change in helper_changes:
+                print("GROK: helper guard: %s" % change, file=sys.stderr)
+            if helper_changes[0].startswith("unverifiable:"):
+                print("[GROK_HELPER_CHANGED] Could not confirm that the helper's own scripts in %s are unchanged, so grok-verify was not started (no verification, no session update; the working tree was left as is). %s" % (here, helper_changes[0]))
+            else:
+                print("[GROK_HELPER_CHANGED] Files in the helper's own directory %s changed during the run, so grok-verify was not started (no verification, no session update; the changes were left as they are). Changed: %s" % (here, "; ".join(helper_changes)))
+            mark_details += ["helper: " + change for change in helper_changes]
+        if guard_changes:
+            for change in guard_changes:
+                print("GROK: git guard: %s" % change, file=sys.stderr)
+            if guard_changes[0].startswith("unverifiable:"):
+                print("[GROK_GIT_CONFIG_CHANGED] Could not confirm that the files that control Git execution are unchanged, so no git command was run (no verification, no session update; the working tree was left as is). %s" % guard_changes[0])
+            else:
+                print("[GROK_GIT_CONFIG_CHANGED] Files that control Git execution changed during the run, so no git command was run (no verification, no session update; the working tree was left as is). Changed: " + "; ".join(guard_changes))
+            mark_details += ["git: " + change for change in guard_changes]
+        write_pending_mark(root, "GROK_HELPER_CHANGED" if helper_changes else "GROK_GIT_CONFIG_CHANGED", mark_details)
         sys.exit(6)
     verify = run_bash("grok-verify.sh", "check", "--repo", root, "--snapshot", snapshot)
     session_write_failed = False

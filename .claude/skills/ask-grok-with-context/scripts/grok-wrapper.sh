@@ -275,10 +275,15 @@ if [[ "$allow_command_file_set" -eq 1 ]]; then
         fail 1 "Allow command file contains a NUL byte: $allow_command_file"
     fi
     allow_line_no=0
-    while IFS= read -r allow_line || [[ -n "$allow_line" ]]; do
+    while true; do
+        # A CR is dropped only as the first half of a CRLF. A last line that ends in a bare CR (no LF) keeps it and is
+        # rejected as a control character, the same as in grok-wrapper.ps1 (which splits on CRLF or LF only).
+        if IFS= read -r allow_line; then allow_has_lf=1
+        elif [[ -n "$allow_line" ]]; then allow_has_lf=0
+        else break; fi
         allow_line_no=$((allow_line_no + 1))
         valid_utf8 "$allow_line" || fail 1 "Allow command file is not valid UTF-8 (line $allow_line_no): $allow_command_file"
-        allow_line="${allow_line%$'\r'}"
+        if [[ "$allow_has_lf" -eq 1 ]]; then allow_line="${allow_line%$'\r'}"; fi
         if [[ "$allow_line_no" -eq 1 ]]; then allow_line="${allow_line#$'\xef\xbb\xbf'}"; fi
         [[ -n "${allow_line//[ $'\t']/}" ]] || continue
         add_allow_command "$allow_line" "--allow-command-file line $allow_line_no"
@@ -500,6 +505,7 @@ edit_deny=('Edit(**/.git/**)' 'Edit(**/.gitmodules)' 'Edit(**/.env)' 'Edit(**/.e
     'Edit(**/.cursor/hooks.json)' 'Edit(**/.cursor/mcp.json)'
     'Edit(**/.grok/**)' 'Edit(**/.codex/config.toml)' 'Edit(**/.gemini/settings.json)'
     'Edit(**/.github/workflows/**)' 'Edit(**/.vscode/tasks.json)' 'Edit(**/.vscode/launch.json)'
+    'Edit(**/.claude/skills/**)' 'Edit(**/.agents/skills/**)'
     'Edit(**/*.pem)' 'Edit(**/*.key)' 'Edit(**/*.p12)' 'Edit(**/*.pfx)')
 shell_on=0
 [[ "$dangerous" -eq 1 || "${#allow_commands[@]}" -gt 0 ]] && shell_on=1
