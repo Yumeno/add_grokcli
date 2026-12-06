@@ -15,6 +15,7 @@ if [[ -n "$prompt_path" && -n "${FAKE_PROMPT:-}" && -f "$prompt_path" ]]; then
 fi
 [[ -n "${FAKE_WRITE_FILE:-}" ]] && printf 'fake change' > "$FAKE_WRITE_FILE"
 [[ -n "${FAKE_STDERR:-}" ]] && printf '%s\n' "$FAKE_STDERR" >&2
+[[ -n "${FAKE_GROK_SANDBOX_WARN:-}" ]] && printf '%s\n' "warning: sandbox could not be applied: this build has no sandbox enforcement for this platform. The 'read-only' profile is not in effect." >&2
 mode="${FAKE_MODE:-success}"
 if [[ "$mode" == "sleep" ]]; then sleep 5; mode="success"; fi
 if [[ "$mode" == "fail" ]]; then echo "fake failure" >&2; exit 7; fi

@@ -102,6 +102,12 @@ try {
         for ($i = 0; $i -lt $argv.Count - 1; $i++) { if ($argv[$i] -eq "--disallowed-tools") { $denied = $argv[$i + 1] } }
         if ($denied -notmatch 'search_tool' -or $denied -notmatch 'use_tool') { throw "MCP meta tools must be denied by default: $denied" }
     }
+    Case "sandbox warning is surfaced through implement" {
+        $env:FAKE_GROK_SANDBOX_WARN = "1"
+        $result = Run @("-SpecFile", $Spec, "-Repo", $Repo)
+        Remove-Item Env:FAKE_GROK_SANDBOX_WARN -ErrorAction SilentlyContinue
+        if ($result.Code -ne 0 -or $result.Text -notmatch 'GROK: warning=sandbox_not_enforced profile=workspace') { throw "exit $($result.Code): $($result.Text)" }
+    }
     Case "delegate and continue" {
         $env:FAKE_WRITE_FILE = Join-Path $Repo "hello.txt"
         $result = Run @("-SpecFile", $Spec, "-Repo", $Repo, "-Session", $Session)

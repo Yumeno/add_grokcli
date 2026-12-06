@@ -640,6 +640,11 @@ err.seek(0)
 stderr = err.read().decode("utf-8", "replace")
 if malformed:
     sys.stderr.write(f"GROK: warning={malformed} non-JSON line(s) ignored; first: {first_malformed}\n")
+for sandbox_line in stderr.splitlines():
+    if "sandbox could not be applied" in sandbox_line.lower():
+        profile = cmd[cmd.index("--sandbox") + 1] if "--sandbox" in cmd[:-1] else "unknown"
+        sys.stderr.write(f"GROK: warning=sandbox_not_enforced profile={profile} ({sandbox_line.strip()[:400]})\n")
+        break
 denied_text = ", ".join(denied)
 if proc.returncode:
     fail(proc.returncode, f"grok exited with status {proc.returncode}. {stderr.strip()}")

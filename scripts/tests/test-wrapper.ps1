@@ -220,6 +220,32 @@ try {
         $result = Run @("-Prompt", "x", "-WorkDir", $Work)
         if ($result.Code -ne 7 -or $result.Text -notmatch 'fake failure') { throw $result.Text }
     }
+    Case "sandbox warning is surfaced once without changing the result" {
+        $env:FAKE_MODE = "success"
+        $env:FAKE_GROK_SANDBOX_WARN = "1"
+        $result = Run @("-Prompt", "x", "-WorkDir", $Work)
+        Remove-Item Env:FAKE_GROK_SANDBOX_WARN -ErrorAction SilentlyContinue
+        if ($result.Code -ne 0 -or $result.Text -notmatch 'fake response') { throw "exit $($result.Code): $($result.Text)" }
+        if ($result.Text -notmatch 'GROK: warning=sandbox_not_enforced profile=read-only \(warning: sandbox could not be applied') { throw $result.Text }
+        if (([regex]::Matches($result.Text, 'warning=sandbox_not_enforced')).Count -ne 1) { throw "not exactly once: $($result.Text)" }
+        $env:FAKE_GROK_SANDBOX_WARN = "1"
+        $result = Run @("-Prompt", "x", "-WorkDir", $Work, "-Mode", "implement")
+        Remove-Item Env:FAKE_GROK_SANDBOX_WARN -ErrorAction SilentlyContinue
+        if ($result.Code -ne 0 -or $result.Text -notmatch 'GROK: warning=sandbox_not_enforced profile=workspace') { throw "exit $($result.Code): $($result.Text)" }
+    }
+    Case "sandbox warning is also surfaced when grok fails" {
+        $env:FAKE_MODE = "fail"
+        $env:FAKE_GROK_SANDBOX_WARN = "1"
+        $result = Run @("-Prompt", "x", "-WorkDir", $Work)
+        Remove-Item Env:FAKE_GROK_SANDBOX_WARN -ErrorAction SilentlyContinue
+        $env:FAKE_MODE = "success"
+        if ($result.Code -ne 7 -or $result.Text -notmatch 'GROK: warning=sandbox_not_enforced profile=read-only') { throw "exit $($result.Code): $($result.Text)" }
+    }
+    Case "no sandbox warning without the grok warning" {
+        $env:FAKE_MODE = "success"
+        $result = Run @("-Prompt", "x", "-WorkDir", $Work)
+        if ($result.Code -ne 0 -or $result.Text -match 'sandbox_not_enforced') { throw $result.Text }
+    }
     Case "timeout" {
         $env:FAKE_MODE = "sleep"
         $result = Run @("-Prompt", "x", "-WorkDir", $Work, "-Timeout", "1")

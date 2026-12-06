@@ -531,6 +531,12 @@ try {
     $stderr = ""
     try { $stderr = [string]$stderrTask.Result } catch { $stderr = "" }
     if ($malformedCount -gt 0) { [Console]::Error.WriteLine("GROK: warning=$malformedCount non-JSON line(s) ignored; first: $firstMalformed") }
+    $sandboxWarnLine = ($stderr -split "\r?\n" | Where-Object { $_ -match '(?i)sandbox could not be applied' } | Select-Object -First 1)
+    if ($sandboxWarnLine) {
+        $sandboxWarnText = ([string]$sandboxWarnLine).Trim()
+        if ($sandboxWarnText.Length -gt 400) { $sandboxWarnText = $sandboxWarnText.Substring(0, 400) }
+        [Console]::Error.WriteLine("GROK: warning=sandbox_not_enforced profile=$sandbox ($sandboxWarnText)")
+    }
     $deniedText = $denied -join ", "
     if ($process.ExitCode -ne 0) { Fail $process.ExitCode "grok exited with status $($process.ExitCode). $($stderr.Trim())" }
     if (-not $anyValidEvent) { Fail 1 "grok returned unparseable or empty output.$(Get-StderrTail $stderr)" }
