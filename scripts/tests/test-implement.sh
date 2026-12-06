@@ -689,6 +689,24 @@ t_pending_before_wrapper() {
     [[ ! -e "$WRAPPER_LOG" ]] || die "the wrapper was started although a mark was pending: $(cat "$WRAPPER_LOG")"
     [[ ! -e "$FAKE_ARGS" ]] || die "grok was started although a mark was pending"
 }
+t_pending_linked_worktree() {
+    new_repo
+    new_scripts_copy stub stubwrap
+    local tree="$ROOT/tree-$RANDOM$RANDOM"
+    git -C "$REPO" worktree add -q -b linked-tree "$tree" >/dev/null 2>&1 || die "git worktree add failed"
+    export VERIFY_LOG="$ROOT/verify-tree.log" WRAPPER_LOG="$ROOT/wrapper-tree.log"
+    export FAKE_WRITE_FILE="$SCRIPTS/extra-helper.sh"
+    run --spec-file "$SPEC" --repo "$tree"
+    expect_rc 6
+    unset FAKE_WRITE_FILE
+    rm -f -- "$WRAPPER_LOG" "$FAKE_ARGS"
+    # the main working tree shares the configuration and the hooks with the linked one, so it must stop too
+    run --spec-file "$SPEC" --repo "$REPO"
+    expect_rc 6
+    expect_match "$OUT" '\[GROK_GUARD_PENDING\]'
+    [[ ! -e "$WRAPPER_LOG" ]] || die "the wrapper was started in the main working tree although a mark was pending"
+    [[ ! -e "$FAKE_ARGS" ]] || die "grok was started in the main working tree although a mark was pending"
+}
 t_pending_dir_unreadable() {
     new_repo
     local bad="$ROOT/state7"
@@ -842,6 +860,7 @@ run_case "a core.hooksPath directory outside .git/hooks is guarded" t_hooks_path
 run_case "a hook losing its exec bit is detected" t_hook_exec_bit
 run_case "a hook whose permission bits change is detected" t_hook_mode_bits
 run_case "a pending mark stops before the wrapper, even with a shell opt-in" t_pending_before_wrapper
+run_case "a pending mark from a linked worktree stops the main working tree" t_pending_linked_worktree
 run_case "an unreadable pending directory stops with 7" t_pending_dir_unreadable
 run_case "a mark that cannot be saved is reported after the marker line" t_pending_not_saved
 run_case "a core.hooksPath directory records hook names only" t_hooks_path_names_only

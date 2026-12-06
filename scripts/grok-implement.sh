@@ -108,7 +108,8 @@ def helper_dir_state(directory):
 # Pending mark. When a run stops with exit 6 (a Git control file or a helper script changed, or that could not be
 # confirmed), the working tree is left as is and any later git command could execute what was planted. So a mark is
 # left in a fixed per-user directory outside the repository (${XDG_STATE_HOME:-$HOME/.local/state}/add_grokcli/guard-pending,
-# or GROK_IMPLEMENT_STATE_DIR/guard-pending when that is set: for tests), one file per repository root. The next helper
+# or GROK_IMPLEMENT_STATE_DIR/guard-pending when that is set: for tests), one file per working tree root plus one for
+# the repository a linked worktree belongs to. The next helper
 # start looks for it right after it has found the root (the only git command run before) and stops (exit 6) until the
 # person has checked the files by hand and deleted the mark. A directory that cannot be read stops with exit 7.
 def pending_dir():
@@ -125,24 +126,39 @@ def pending_dir():
             state_home = os.path.join(home, ".local", "state")
         base = os.path.join(state_home, "add_grokcli")
     return os.path.join(base, "guard-pending")
-def pending_mark_path(root):
-    real = os.path.realpath(root)
-    digest = hashlib.sha256(os.path.normcase(real).encode("utf-8", "surrogateescape")).hexdigest()[:32]
-    return os.path.join(pending_dir(), digest + ".txt")
-def pending_cli(root, helper_directory):
+def pending_mark_paths(root, common):
+    # One mark for the working tree root, and one more for the repository the tree belongs to (the parent of the
+    # common Git directory, or that directory itself when it is not named .git) when that is a different place:
+    # linked worktrees share the configuration and the default hooks, so a stop in one tree must stop the others too.
+    keys = [os.path.realpath(root)]
+    if common:
+        shared = os.path.realpath(common)
+        if os.path.basename(shared) == ".git":
+            shared = os.path.dirname(shared)
+        if os.path.normcase(shared) != os.path.normcase(keys[0]):
+            keys.append(shared)
+    directory = pending_dir()
+    return [os.path.join(directory, hashlib.sha256(os.path.normcase(key).encode("utf-8", "surrogateescape")).hexdigest()[:32] + ".txt") for key in keys]
+def pending_cli(root, common, helper_directory):
     sys.stdout.reconfigure(encoding="utf-8", newline="\n", line_buffering=True)
     sys.stderr.reconfigure(encoding="utf-8", newline="\n", line_buffering=True)
     try:
         directory = pending_dir()
-        mark = pending_mark_path(root)
+        marks = pending_mark_paths(root, common)
         try:
             os.listdir(directory)
         except FileNotFoundError:
             return 0
-        try:
-            os.lstat(mark)
-        except FileNotFoundError:
+        found = []
+        for mark in marks:
+            try:
+                os.lstat(mark)
+                found.append(mark)
+            except FileNotFoundError:
+                pass
+        if not found:
             return 0
+        mark = found[0]
     except Exception as exc:
         print("GROK: guard: cannot check the pending marks: %s" % exc, file=sys.stderr)
         print("[GROK_GIT_GUARD_FAILED] The directory for the pending marks could not be read, so nothing was started and no further git command was run. %s" % exc)
@@ -152,17 +168,17 @@ def pending_cli(root, helper_directory):
             detail = " | ".join(handle.read().strip().splitlines())
     except OSError:
         detail = "(the mark could not be read)"
-    print("GROK: guard pending: %s" % mark, file=sys.stderr)
-    print("[GROK_GUARD_PENDING] An earlier run on this repository stopped with exit 6 and has not been cleared, so nothing was started (the only git command run was the one that finds the repository root). Recorded: %s. Git commands read the repository configuration and can run what a delegate planted there. First read .git/config, config.worktree, the files they include, .git/hooks (or the directory core.hooksPath names) and the helper scripts directory (%s) as plain files, without git. Once you have checked them or restored them, delete this file and run again: %s" % (detail, helper_directory, mark))
+    print("GROK: guard pending: %s" % " ; ".join(found), file=sys.stderr)
+    print("[GROK_GUARD_PENDING] An earlier run on this repository (this working tree, or another working tree of the same repository) stopped with exit 6 and has not been cleared, so nothing was started (the only git command run was the one that finds the repository root). Recorded: %s. Git commands read the repository configuration and can run what a delegate planted there. First read .git/config, config.worktree, the files they include, .git/hooks (or the directory core.hooksPath names) and the helper scripts directory (%s) as plain files, without git. Once you have checked them or restored them, delete the mark (every path listed here, separated by \" ; \") and run again: %s" % (detail, helper_directory, " ; ".join(found)))
     return 6
-def write_pending_mark(root, marker, details):
+def write_pending_mark(root, common, marker, details):
     lines = ["marker=%s" % marker, "root=%s" % os.path.realpath(root), "time=%s" % datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")]
     lines += ["detail=" + re.sub(r"\r?\n", r"\\n", item) for item in details]
     try:
-        mark = pending_mark_path(root)
-        os.makedirs(os.path.dirname(mark), exist_ok=True)
-        with open(mark, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as handle:
-            handle.write("\n".join(lines) + "\n")
+        for mark in pending_mark_paths(root, common):
+            os.makedirs(os.path.dirname(mark), exist_ok=True)
+            with open(mark, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as handle:
+                handle.write("\n".join(lines) + "\n")
     except Exception as exc:
         print("GROK: guard: could not write the pending mark: %s" % exc, file=sys.stderr)
         print("[GROK_GUARD_PENDING_NOT_SAVED] The pending mark could not be saved (%s), so the next run is not guaranteed to stop on this mark. Before running any git command in this repository, check .git/config, config.worktree, the files they include, .git/hooks (or the directory core.hooksPath names) and the helper scripts directory as plain files, without git." % exc)
@@ -221,13 +237,21 @@ PY
 )" || fail "Could not prepare the allow-command file."
     if [[ "$allow_prep" == "PASSTHROUGH" ]]; then allow_passthrough=1; else allow_run_file="$allow_prep"; fi
 fi
-root="$(git -C "$repo" -c core.excludesFile= rev-parse --show-toplevel 2>/dev/null)" || fail "Target is not a Git working tree"
+root_out="$(git -C "$repo" -c core.excludesFile= rev-parse --show-toplevel --git-common-dir 2>/dev/null)" || fail "Target is not a Git working tree"
+root="${root_out%%$'\n'*}"
 [[ -n "$root" ]] || fail "Target is not a Git working tree"
+# The common Git directory (shared by linked worktrees) is the second key of the pending mark. git prints it relative
+# to the directory it ran in.
+common_dir=""
+if [[ "$root_out" == *$'\n'* ]]; then
+    common_dir="${root_out#*$'\n'}"
+    if [[ -n "$common_dir" && "$common_dir" != /* && ! "$common_dir" =~ ^[A-Za-z]:[\\/] ]]; then common_dir="$repo/$common_dir"; fi
+fi
 if [[ "$close_session" -eq 0 ]]; then
     pending_code=0
     python3 -c "$helper_py
 import sys
-sys.exit(pending_cli(sys.argv[1], sys.argv[2]))" "$root" "$here" || pending_code=$?
+sys.exit(pending_cli(sys.argv[1], sys.argv[2], sys.argv[3]))" "$root" "$common_dir" "$here" || pending_code=$?
     [[ "$pending_code" -eq 0 ]] || exit "$pending_code"
 fi
 helper_before=""
@@ -268,10 +292,10 @@ bash_bin="${BASH:-bash}"
 # exec replaces this process, so the EXIT trap must not delete the allow file the child still needs.
 trap - EXIT
 # The key goes to the Python process in its environment (not in its command line) and is removed from there at once.
-GROK_IMPLEMENT_KEY_PASSTHROUGH="$danger_key" exec python3 - "$here" "$root" "$spec_file" "$model" "$timeout" "$session" "$close_session" "$adopt" "$allow_media" "$allow_mcp" "$allow_web" "$dangerous" "$allow_run_file" "$bash_bin" "$attachment_list" "$danger_key_set" "$helper_before" "$helper_py" ${attachments+"${attachments[@]}"} <<'PY'
+GROK_IMPLEMENT_KEY_PASSTHROUGH="$danger_key" exec python3 - "$here" "$root" "$spec_file" "$model" "$timeout" "$session" "$close_session" "$adopt" "$allow_media" "$allow_mcp" "$allow_web" "$dangerous" "$allow_run_file" "$bash_bin" "$attachment_list" "$danger_key_set" "$helper_before" "$helper_py" "$common_dir" ${attachments+"${attachments[@]}"} <<'PY'
 import atexit, datetime, hashlib, json, os, re, shutil, stat, subprocess, sys, tempfile, uuid
-here, root, spec_file, model, timeout, session, close_session, adopt, allow_media, allow_mcp, allow_web, dangerous, allow_file, bash_bin, attachment_list, danger_key_set, helper_before_json, helper_py_source = sys.argv[1:19]
-attachments = sys.argv[19:]
+here, root, spec_file, model, timeout, session, close_session, adopt, allow_media, allow_mcp, allow_web, dangerous, allow_file, bash_bin, attachment_list, danger_key_set, helper_before_json, helper_py_source, common_dir = sys.argv[1:20]
+attachments = sys.argv[20:]
 danger_key_set = danger_key_set == "1"
 # The key arrived in the environment, not in the command line. It is taken out of the environment at once, so git and
 # grok-verify never inherit it; it is handed only to the process that starts the wrapper (run_bash with_key).
@@ -1078,7 +1102,7 @@ try:
             else:
                 print("[GROK_GIT_CONFIG_CHANGED] Files that control Git execution changed during the run, so no git command was run (no verification, no session update; the working tree was left as is). Changed: " + "; ".join(guard_changes))
             mark_details += ["git: " + change for change in guard_changes]
-        write_pending_mark(root, "GROK_HELPER_CHANGED" if helper_changes else "GROK_GIT_CONFIG_CHANGED", mark_details)
+        write_pending_mark(root, common_dir, "GROK_HELPER_CHANGED" if helper_changes else "GROK_GIT_CONFIG_CHANGED", mark_details)
         sys.exit(6)
     verify = run_bash("grok-verify.sh", "check", "--repo", root, "--snapshot", snapshot)
     session_write_failed = False

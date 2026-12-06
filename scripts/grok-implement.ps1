@@ -140,9 +140,15 @@ if ($hasAllowCmd -or $hasAllowFile -or $DangerouslySkipPermissions -or $AllowWeb
 }
 if ($hasAllowCmd -or $hasAllowFile -or $DangerouslySkipPermissions) { Initialize-AllowInputs }
 $requestedRoot = (Resolve-Path -LiteralPath $Repo).Path
-$root = & git -C $requestedRoot -c core.excludesFile= rev-parse --show-toplevel
-if ($LASTEXITCODE -ne 0 -or -not $root) { Fail 1 "Target is not a Git working tree" }
-$root = (Resolve-Path -LiteralPath ($root | Select-Object -First 1)).Path
+$rootOut = @(& git -C $requestedRoot -c core.excludesFile= rev-parse --show-toplevel --git-common-dir)
+if ($LASTEXITCODE -ne 0 -or $rootOut.Count -lt 1 -or -not $rootOut[0]) { Fail 1 "Target is not a Git working tree" }
+$root = (Resolve-Path -LiteralPath $rootOut[0]).Path
+# The common Git directory (shared by linked worktrees) is the second key of the pending mark. git prints it relative
+# to the directory it ran in.
+$commonDir = ""
+if ($rootOut.Count -gt 1 -and $rootOut[1]) {
+    $commonDir = if ([IO.Path]::IsPathRooted($rootOut[1])) { $rootOut[1] } else { Join-Path $requestedRoot $rootOut[1] }
+}
 $verify = Join-Path $PSScriptRoot "grok-verify.ps1"
 $wrapper = Join-Path $PSScriptRoot "grok-wrapper.ps1"
 
@@ -180,7 +186,8 @@ $root = Get-Win32RealPath $root
 # Pending mark. When a run stops with exit 6 (a Git control file or a helper script changed, or that could not be
 # confirmed), the working tree is left as is and any later git command could execute what was planted. So a mark is
 # left in a fixed per-user directory outside the repository (%LOCALAPPDATA%\add_grokcli\guard-pending, or
-# GROK_IMPLEMENT_STATE_DIR\guard-pending when that is set: for tests), one file per repository root. The next helper
+# GROK_IMPLEMENT_STATE_DIR\guard-pending when that is set: for tests), one file per working tree root plus one for the
+# repository a linked worktree belongs to. The next helper
 # start looks for it right after it has found the root (the only git command run before) and stops (exit 6) until the
 # person has checked the files by hand and deleted the mark. A directory that cannot be read stops with exit 7.
 function Get-PendingDir {
@@ -193,21 +200,40 @@ function Get-PendingDir {
     }
     return (Join-Path $base "guard-pending")
 }
-function Get-PendingMarkPath {
+# One mark for the working tree root, and one more for the repository the tree belongs to (the parent of the common
+# Git directory, or that directory itself when it is not named .git) when that is a different place: linked worktrees
+# share the configuration and the default hooks, so a stop in one tree must stop the others too.
+$script:markKeys = @($root)
+if ($commonDir) {
+    $sharedKey = Get-Win32RealPath $commonDir
+    if ((Split-Path -Leaf $sharedKey) -eq '.git') { $sharedKey = Split-Path -Parent $sharedKey }
+    if ($sharedKey.TrimEnd('\').ToLowerInvariant() -ne $root.TrimEnd('\').ToLowerInvariant()) { $script:markKeys += $sharedKey }
+}
+function Get-PendingMarkPaths {
+    $dir = Get-PendingDir
     $sha = [Security.Cryptography.SHA256]::Create()
-    try { $h = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($root.ToLowerInvariant())))).Replace("-", "").ToLowerInvariant() } finally { $sha.Dispose() }
-    return (Join-Path (Get-PendingDir) ($h.Substring(0, 32) + ".txt"))
+    try {
+        foreach ($key in $script:markKeys) {
+            $h = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($key.ToLowerInvariant())))).Replace("-", "").ToLowerInvariant()
+            Join-Path $dir ($h.Substring(0, 32) + ".txt")
+        }
+    } finally { $sha.Dispose() }
 }
 function Test-GuardPending {
     $mark = $null
+    $found = @()
     try {
         $dir = Get-PendingDir
-        $mark = Get-PendingMarkPath
+        $marks = @(Get-PendingMarkPaths)
         $dirItem = $null
         try { $dirItem = Get-Item -LiteralPath $dir -Force -ErrorAction Stop } catch [Management.Automation.ItemNotFoundException] { return }
         if (-not $dirItem.PSIsContainer) { throw "not a directory: $dir" }
         $null = Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop
-        try { $null = Get-Item -LiteralPath $mark -Force -ErrorAction Stop } catch [Management.Automation.ItemNotFoundException] { return }
+        foreach ($candidate in $marks) {
+            try { $null = Get-Item -LiteralPath $candidate -Force -ErrorAction Stop; $found += $candidate } catch [Management.Automation.ItemNotFoundException] { }
+        }
+        if (-not $found.Count) { return }
+        $mark = $found[0]
     } catch {
         Remove-AllowTemp
         [Console]::Error.WriteLine("GROK: guard: cannot check the pending marks: $($_.Exception.Message)")
@@ -217,17 +243,19 @@ function Test-GuardPending {
     $detail = ""
     try { $detail = (([IO.File]::ReadAllText($mark)).Trim()) -replace "`r?`n", ' | ' } catch { $detail = "(the mark could not be read)" }
     Remove-AllowTemp
-    [Console]::Error.WriteLine("GROK: guard pending: $mark")
-    Write-Output "[GROK_GUARD_PENDING] An earlier run on this repository stopped with exit 6 and has not been cleared, so nothing was started (the only git command run was the one that finds the repository root). Recorded: $detail. Git commands read the repository configuration and can run what a delegate planted there. First read .git/config, config.worktree, the files they include, .git/hooks (or the directory core.hooksPath names) and the helper scripts directory ($PSScriptRoot) as plain files, without git. Once you have checked them or restored them, delete this file and run again: $mark"
+    $foundText = $found -join ' ; '
+    [Console]::Error.WriteLine("GROK: guard pending: $foundText")
+    Write-Output "[GROK_GUARD_PENDING] An earlier run on this repository (this working tree, or another working tree of the same repository) stopped with exit 6 and has not been cleared, so nothing was started (the only git command run was the one that finds the repository root). Recorded: $detail. Git commands read the repository configuration and can run what a delegate planted there. First read .git/config, config.worktree, the files they include, .git/hooks (or the directory core.hooksPath names) and the helper scripts directory ($PSScriptRoot) as plain files, without git. Once you have checked them or restored them, delete the mark (every path listed here, separated by `" ; `") and run again: $foundText"
     exit 6
 }
 function Write-PendingMark([string]$Marker, [string[]]$Details) {
     $lines = @("marker=$Marker", "root=$root", "time=$((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))")
     foreach ($d in $Details) { $lines += ("detail=" + ($d -replace "`r?`n", '\n')) }
     try {
-        $mark = Get-PendingMarkPath
-        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $mark))
-        [IO.File]::WriteAllText($mark, (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
+        foreach ($mark in @(Get-PendingMarkPaths)) {
+            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $mark))
+            [IO.File]::WriteAllText($mark, (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
+        }
     } catch {
         $why = $_.Exception.Message
         [Console]::Error.WriteLine("GROK: guard: could not write the pending mark: $why")

@@ -483,6 +483,30 @@ try {
             Remove-Item Env:FAKE_WRITE_FILE, Env:VERIFY_LOG, Env:WRAPPER_LOG -ErrorAction SilentlyContinue
         }
     }
+    Case "a pending mark from a linked worktree stops the main working tree" {
+        $r = New-TestRepo
+        $scripts = New-ScriptsCopy -StubVerify -StubWrapper
+        $script:Impl = Join-Path $scripts "grok-implement.ps1"
+        $tree = Join-Path $Root ("tree-" + [guid]::NewGuid().ToString("N"))
+        & git -C $r worktree add -q -b linked-tree $tree 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "git worktree add failed" }
+        $env:VERIFY_LOG = Join-Path $Root "verify-tree.log"
+        $env:WRAPPER_LOG = Join-Path $Root "wrapper-tree.log"
+        try {
+            $env:FAKE_WRITE_FILE = Join-Path $scripts "extra-helper.ps1"
+            $first = Run @("-SpecFile", $Spec, "-Repo", $tree)
+            if ($first.Code -ne 6) { throw "the run in the linked worktree should stop with 6: $($first.Text)" }
+            Remove-Item Env:FAKE_WRITE_FILE -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $env:WRAPPER_LOG, $env:FAKE_ARGS -Force -ErrorAction SilentlyContinue
+            $again = Run @("-SpecFile", $Spec, "-Repo", $r)
+            if ($again.Code -ne 6 -or $again.Text -notmatch '\[GROK_GUARD_PENDING\]') { throw "the main working tree was not blocked: $($again.Code) $($again.Text)" }
+            if (Test-Path -LiteralPath $env:WRAPPER_LOG) { throw "the wrapper was started in the main working tree although a mark was pending" }
+            if (Test-Path -LiteralPath $env:FAKE_ARGS) { throw "grok was started in the main working tree although a mark was pending" }
+        } finally {
+            $script:Impl = $Implement
+            Remove-Item Env:FAKE_WRITE_FILE, Env:VERIFY_LOG, Env:WRAPPER_LOG -ErrorAction SilentlyContinue
+        }
+    }
     Case "an unreadable pending directory stops with 7" {
         $r = New-TestRepo
         $bad = Join-Path $Root ("state7-" + [guid]::NewGuid().ToString("N"))
