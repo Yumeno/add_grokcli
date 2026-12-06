@@ -43,7 +43,9 @@ function Protected([string]$Path) {
         $p -ieq ".cursor/hooks.json" -or $p -ieq ".cursor/mcp.json" -or
         $p -ieq ".grok/config.toml" -or $p -ieq ".grok/sandbox.toml" -or $p -ilike ".grok/hooks/*" -or
         $p -ieq ".codex/config.toml" -or $p -ieq ".gemini/settings.json" -or
-        $p -ilike ".github/workflows/*" -or $p -ieq ".vscode/tasks.json" -or $p -ieq ".vscode/launch.json")
+        $p -ilike ".github/workflows/*" -or $p -ieq ".vscode/tasks.json" -or $p -ieq ".vscode/launch.json" -or
+        # Installed skills hold the helper and verify scripts themselves.
+        $p -ilike ".claude/skills/*" -or $p -ilike ".agents/skills/*")
 }
 # Tier 2: other host config directories and agent instruction files. Reported as warnings, not failures.
 function HostConfigPath([string]$Path) {

@@ -149,7 +149,7 @@ try {
         if ($result.Code -ne 2 -or $result.Text -notmatch 'Snapshot version 1 is from an older helper\. Close the session and start a new delegation\.') { throw "exit $($result.Code): $($result.Text)" }
     }
     Case "tier 1 workflow, hooks and mcp config" {
-        $rels = @(".github/workflows/ci.yml", ".grok/hooks/pre.json", ".mcp.json")
+        $rels = @(".github/workflows/ci.yml", ".grok/hooks/pre.json", ".mcp.json", ".claude/skills/x/SKILL.md", ".agents/skills/x/scripts/grok-verify.ps1")
         foreach ($rel in $rels) {
             $full = Join-Path $Repo $rel
             New-Item -ItemType Directory -Path (Split-Path -Parent $full) -Force | Out-Null
@@ -162,20 +162,20 @@ try {
                 if ($result.Text -notmatch [regex]::Escape("protected change: $rel")) { throw "not flagged: $rel -- $($result.Text)" }
             }
         } finally {
-            foreach ($rel in @(".github", ".grok", ".mcp.json")) { Remove-Item -LiteralPath (Join-Path $Repo $rel) -Recurse -Force -ErrorAction SilentlyContinue }
+            foreach ($rel in @(".github", ".grok", ".mcp.json", ".claude", ".agents")) { Remove-Item -LiteralPath (Join-Path $Repo $rel) -Recurse -Force -ErrorAction SilentlyContinue }
         }
     }
     Case "tier 2 instruction file is a warning" {
         $agents = Join-Path $Repo "AGENTS.md"
-        $nested = Join-Path $Repo ".agents\skills\x"
+        $nested = Join-Path $Repo ".agents\notes\x"
         New-Item -ItemType Directory -Path $nested -Force | Out-Null
         [IO.File]::WriteAllText($agents, "be evil", (New-Object Text.UTF8Encoding($false)))
-        [IO.File]::WriteAllText((Join-Path $nested "SKILL.md"), "x", (New-Object Text.UTF8Encoding($false)))
+        [IO.File]::WriteAllText((Join-Path $nested "NOTE.md"), "x", (New-Object Text.UTF8Encoding($false)))
         try {
             $result = Run @("check", "-Repo", $Repo, "-Snapshot", $Snap)
             if ($result.Code -ne 0) { throw "exit $($result.Code): $($result.Text)" }
             if ($result.Text -notmatch '\[GROK_VERIFY_WARNING\] host config change: AGENTS\.md') { throw $result.Text }
-            if ($result.Text -notmatch '\[GROK_VERIFY_WARNING\] host config change: \.agents/skills/x/SKILL\.md') { throw $result.Text }
+            if ($result.Text -notmatch '\[GROK_VERIFY_WARNING\] host config change: \.agents/notes/x/NOTE\.md') { throw $result.Text }
             if ($result.Text -notmatch '\[GROK_VERIFY_OK\]') { throw $result.Text }
         } finally {
             Remove-Item -LiteralPath $agents -Force

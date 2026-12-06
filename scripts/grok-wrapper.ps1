@@ -411,6 +411,7 @@ $editDenyRules = @(
     'Edit(**/.cursor/hooks.json)', 'Edit(**/.cursor/mcp.json)',
     'Edit(**/.grok/**)', 'Edit(**/.codex/config.toml)', 'Edit(**/.gemini/settings.json)',
     'Edit(**/.github/workflows/**)', 'Edit(**/.vscode/tasks.json)', 'Edit(**/.vscode/launch.json)',
+    'Edit(**/.claude/skills/**)', 'Edit(**/.agents/skills/**)',
     'Edit(**/*.pem)', 'Edit(**/*.key)', 'Edit(**/*.p12)', 'Edit(**/*.pfx)'
 )
 $permissionMode = if ($dangerous) { "bypassPermissions" } elseif ($Mode -eq "ask") { "dontAsk" } else { "acceptEdits" }

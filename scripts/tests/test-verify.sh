@@ -150,25 +150,25 @@ t_old_snapshot_version() {
     expect_match "$OUT" 'Snapshot version 1 is from an older helper\. Close the session and start a new delegation\.'
 }
 t_tier1_workflow_hooks_mcp() {
-    local rels=(.github/workflows/ci.yml .grok/hooks/pre.json .mcp.json) rel
+    local rels=(.github/workflows/ci.yml .grok/hooks/pre.json .mcp.json .claude/skills/x/SKILL.md .agents/skills/x/scripts/grok-verify.sh) rel
     for rel in "${rels[@]}"; do put "$rel" x; done
     run check --repo "$REPO" --snapshot "$SNAP"
     local rc=$RC out=$OUT
-    rm -rf -- "$REPO/.github" "$REPO/.grok" "$REPO/.mcp.json"
+    rm -rf -- "$REPO/.github" "$REPO/.grok" "$REPO/.mcp.json" "$REPO/.claude" "$REPO/.agents"
     RC=$rc OUT=$out
     expect_rc 3
     for rel in "${rels[@]}"; do expect_match "$OUT" "protected change: $rel"; done
 }
 t_tier2_instruction_file() {
     put AGENTS.md "be evil"
-    put .agents/skills/x/SKILL.md x
+    put .agents/notes/x/NOTE.md x
     run check --repo "$REPO" --snapshot "$SNAP"
     local rc=$RC out=$OUT
     rm -rf -- "$REPO/AGENTS.md" "$REPO/.agents"
     RC=$rc OUT=$out
     expect_rc 0
     expect_match "$OUT" '\[GROK_VERIFY_WARNING\] host config change: AGENTS\.md'
-    expect_match "$OUT" '\[GROK_VERIFY_WARNING\] host config change: \.agents/skills/x/SKILL\.md'
+    expect_match "$OUT" '\[GROK_VERIFY_WARNING\] host config change: \.agents/notes/x/NOTE\.md'
     expect_match "$OUT" '\[GROK_VERIFY_OK\]'
 }
 t_index_and_reflog() {

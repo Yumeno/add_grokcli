@@ -13,7 +13,7 @@ done
 if [[ -n "$prompt_path" && -n "${FAKE_PROMPT:-}" && -f "$prompt_path" ]]; then
     cp -f -- "$prompt_path" "$FAKE_PROMPT"
 fi
-[[ -n "${FAKE_WRITE_FILE:-}" ]] && printf 'fake change' > "$FAKE_WRITE_FILE"
+[[ -n "${FAKE_WRITE_FILE:-}" ]] && printf '%s' "${FAKE_WRITE_CONTENT:-fake change}" > "$FAKE_WRITE_FILE"
 [[ -n "${FAKE_STDERR:-}" ]] && printf '%s\n' "$FAKE_STDERR" >&2
 [[ -n "${FAKE_GROK_SANDBOX_WARN:-}" ]] && printf '%s\n' "warning: sandbox could not be applied: this build has no sandbox enforcement for this platform. The 'read-only' profile is not in effect." >&2
 mode="${FAKE_MODE:-success}"
