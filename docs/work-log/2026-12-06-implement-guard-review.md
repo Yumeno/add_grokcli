@@ -22,12 +22,13 @@
 | 2 | Critical 0 / Major 6 / Minor 4 | 1巡目で入れた「停止の印」の順序と保存先、hook の比較範囲の誤検出と見逃し |
 | 3 | Critical 0 / Major 6 / Minor 2 / Nit 1 | SKILL.md の手順、hook 名の照合、空の `core.hooksPath`、`GIT_CONFIG`、bash 版のパス解決と FIFO |
 | 4 | Critical 0 / Major 2 / Minor 3 | SKILL.md の手順(終了コード 6 / 7 の後の git)、bash 版の hooks パスの解決順 |
-
 | 5 | Critical 0 / Major 2 / Minor 2 | 4回目の Major 2件と対応済みの Minor 2件は解消を確認。新規: linked worktree で印が効かない、同じ作業ツリーでの同時委任 |
+| 6 | Critical 0 / Major 0 / Minor 2 / Nit 1 | 5回目の Major 1 への修正だけが対象。本体→linked、linked→本体、linked→別の linked の3方向で解消を確認 |
 
 - 4回目の Major 2件と、対応した Minor 2件(SECURITY.md の文面、bash 版の `.git` ファイルと `commondir` の読み取り)は、5回目で解消を確認した。空の `core.hooksPath` の Minor は直していない(下の「残っていること」)。
 - 5回目の Major 1(linked worktree)は直した。印を、作業ツリーのルートと、設定を共有する本体のリポジトリ(共通 Git ディレクトリの親)の両方に対して残し、両方を調べる。
 - 5回目の Major 2(同時委任)は直さず、限界として README / SECURITY.md / SKILL.md に書いた。理由: 委任は clean な作業ツリーが前提で、同じ作業ツリーでの同時委任は想定した使い方ではない。印は事後の停止であり、委任の実行中に動く git(自分のシェルや IDE を含む)を止めないのは、ガードが検出の補助であるという既知の限界と同じ範囲。直すにはリポジトリ単位の排他が要り、設計変更になる。
+- 6回目の Minor 2(SKILL.md の印の数の案内)と Nit は直した。Minor 1(印が複数あるとき、検出内容は最初の1件分だけ表示する)は直していない。
 - 5回目の Minor(bash 版で、存在しない中間ディレクトリと `..` を含む `core.hooksPath`)は直していない。
 - 2回目以降は、「現実に起こり得る入力と現行の Grok / git の挙動の範囲で判定し、対象範囲を広げる提案は Minor 以下」という条件を付けた。
 
