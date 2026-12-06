@@ -432,8 +432,38 @@ t_shell_opt_in() {
     [[ "$saw" -eq 0 ]] || die "--deny Bash remained"
     local prompt; prompt="$(cat "$FAKE_PROMPT")"
     expect_match "$prompt" '実行許可の追記'
-    expect_match "$prompt" '前方一致'
-    expect_no_match "$prompt" '完全一致のみ'
+    expect_match "$prompt" '同じものだけがポリシーで許可され'
+    expect_no_match "$prompt" '前方一致'
+    local deny_count=0
+    prev=""
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$prev" == "--deny" && "$line" == 'Bash('* ]] && deny_count=$((deny_count + 1))
+        prev="$line"
+    done < "$FAKE_ARGS"
+    [[ "$deny_count" -eq 20 ]] || die "expected 20 complement deny rules, got $deny_count"
+    argv_has 'Bash([!g]*)'
+    argv_has 'Bash(git status?*)'
+}
+t_closed_list_validation() {
+    new_repo
+    export GROK_ALLOW_DANGEROUS=1 FAKE_MODE=success
+    rm -f -- "$FAKE_ARGS"
+    run --spec-file "$SPEC" --repo "$REPO" --allow-command "FOO=1 npm test"
+    expect_rc 1
+    expect_match "$OUT" 'environment variable assignment'
+    run --spec-file "$SPEC" --repo "$REPO" --allow-command "git  status"
+    expect_rc 1
+    expect_match "$OUT" 'consecutive spaces'
+    [[ ! -e "$FAKE_ARGS" ]] || die "grok was started"
+}
+t_whitespace_allow_command() {
+    new_repo
+    export GROK_ALLOW_DANGEROUS=1 FAKE_MODE=success
+    rm -f -- "$FAKE_ARGS"
+    run --spec-file "$SPEC" --repo "$REPO" --allow-command " "
+    expect_rc 1
+    expect_match "$OUT" "leading or trailing whitespace"
+    [[ ! -e "$FAKE_ARGS" ]] || die "grok was started"
 }
 t_dangerous_forwarded() {
     new_repo
@@ -479,6 +509,8 @@ run_case "session and snapshot links are rejected" t_session_link_rejected
 run_case "no BOM and LF line endings" t_file_format
 run_case "allow web is forwarded only when asked" t_allow_web_forwarded
 run_case "shell opt-in is gated and repeated in the prompt" t_shell_opt_in
+run_case "closed list validation failures stop the helper" t_closed_list_validation
+run_case "whitespace-only allow command is rejected like the wrapper" t_whitespace_allow_command
 run_case "dangerous mode uses bypassPermissions" t_dangerous_forwarded
 run_case "git control file change stops before verify" t_git_guard_change
 finish

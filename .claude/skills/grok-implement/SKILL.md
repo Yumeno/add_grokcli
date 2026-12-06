@@ -69,7 +69,7 @@ try {
 
 bash では `GROK_ALLOW_DANGEROUS=1 bash "<解決したscripts>/grok-implement.sh" --spec-file "/absolute/spec.txt" --repo "/absolute/repo" --allow-command "git status"`。複数なら `-AllowCommandFile` / `--allow-command-file` を1回だけ使う。
 
-Grok の `Bash()` は前方一致であり、完全一致ではない。書いたコマンドのうしろに引数が付いたものも通り得る。`;` や `&&` でつないだ列は、呼び出し元が許可した範囲ではない。許可リストは閉じ込めではない。委任先が書いたコードも実行され得る。`GROK_ALLOW_DANGEROUS` は、呼び出し側の承認と一緒に使う鍵であり、単体ではロックにならない。
+dangerous でない許可リストは閉じたリストで、wrapper が補集合の deny を渡し、書いたコマンド文字列だけが通ることを狙う。Grok の同梱ドキュメントは、deny をコマンド全体と、`&&` `||` `;` `|` 改行で分けた各部分の両方に適用すると説明している(実測で確かめた連結は `&&` と `;` の2つで、どちらもコマンド全体への一致で拒否された)。観測上、Grok は先頭の空白を取り除いたコマンド文字列を照合する。その文字列が許可した文字列と同じものだけが通り、引数の追加、引用符での言い換え、環境変数代入や `timeout` の前置、連結は、実測した形では拒否された。`git status` を許可しても `git status --short` は通らない。必要な形ごとに列挙する(`-AllowCommandFile` で最大10件)。これは Grok 1.0.104 の Windows と WSL での実機確認であり、Grok の仕様として保証されたものではない(版が変わったら `scripts/tests/real-grok-policy.*` で確かめる)。使える文字は `A-Z a-z 0-9`、空白、`_ . / : = @ + -` だけで、引用符、バックスラッシュ、`&` `|` `;`、非 ASCII、空白の連続、環境変数代入の前置(`FOO=1 cmd`)、`timeout` / `env` などのラッパーで始まるものは拒否される(Windows のパスは `/` で書く)。`;` や `&&` でつないだ列は、許可した文字列そのもの(先頭の空白を除く)でなければ通らない。許可リストは閉じ込めではない。閉じたのはコマンド文字列で、そのコマンドが実行する中身ではない。委任先が書いたコードも実行され得る。`GROK_ALLOW_DANGEROUS` は、呼び出し側の承認と一緒に使う鍵であり、単体ではロックにならない。
 
 コマンドを限定できないときは `-DangerouslySkipPermissions` / `--dangerously-skip-permissions` を、同じ環境変数と一緒に使う。不明なまま dangerous にはしない。読み取りと編集の deny、commit / push の禁止は残る。Windows の `--sandbox` はシェルの書き込みを閉じ込めない。ユーザーの permission allow は空に固定できず、シェルツールを渡したあとはマージされ得る。
 

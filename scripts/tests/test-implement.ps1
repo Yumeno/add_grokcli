@@ -207,9 +207,30 @@ try {
         for ($i = 0; $i -lt $argv.Count - 1; $i++) { if ($argv[$i] -eq "--deny" -and $argv[$i + 1] -eq "Bash") { $sawBash = $true } }
         if ($sawBash) { throw "--deny Bash remained" }
         $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
-        if ($prompt -notmatch '実行許可の追記' -or $prompt -notmatch '前方一致') { throw "addendum missing: $prompt" }
-        if ($prompt -match '完全一致のみ') { throw "addendum claims an exact match" }
+        if ($prompt -notmatch '実行許可の追記' -or $prompt -notmatch '同じものだけがポリシーで許可され') { throw "addendum missing: $prompt" }
+        if ($prompt -match '前方一致') { throw "addendum still claims a prefix match" }
+        $denyBash = @()
+        for ($i = 0; $i -lt $argv.Count - 1; $i++) { if ($argv[$i] -eq "--deny" -and $argv[$i + 1].StartsWith("Bash(")) { $denyBash += $argv[$i + 1] } }
+        if ($denyBash.Count -ne 20 -or $denyBash -notcontains 'Bash([!g]*)' -or $denyBash -notcontains 'Bash(git status?*)') { throw "complement deny rules were not forwarded: $($denyBash -join ' ')" }
         Remove-Item Env:FAKE_PROMPT -ErrorAction SilentlyContinue
+    }
+    Case "closed list validation failures stop the helper" {
+        Remove-Item -LiteralPath $env:FAKE_ARGS -Force -ErrorAction SilentlyContinue
+        $env:GROK_ALLOW_DANGEROUS = "1"
+        try {
+            $result = Run @("-SpecFile", $Spec, "-Repo", $Repo, "-AllowCommand", "FOO=1 npm test")
+            if ($result.Code -ne 1 -or $result.Text -notmatch 'environment variable assignment') { throw "expected exit 1: $($result.Code) $($result.Text)" }
+            $result = Run @("-SpecFile", $Spec, "-Repo", $Repo, "-AllowCommand", "git  status")
+            if ($result.Code -ne 1 -or $result.Text -notmatch 'consecutive spaces') { throw "expected exit 1: $($result.Code) $($result.Text)" }
+        } finally { Remove-Item Env:GROK_ALLOW_DANGEROUS -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $env:FAKE_ARGS) { throw "grok was started" }
+    }
+    Case "whitespace-only allow command is rejected like the wrapper" {
+        Remove-Item -LiteralPath $env:FAKE_ARGS -Force -ErrorAction SilentlyContinue
+        $env:GROK_ALLOW_DANGEROUS = "1"
+        try { $result = Run @("-SpecFile", $Spec, "-Repo", $Repo, "-AllowCommand", " ") } finally { Remove-Item Env:GROK_ALLOW_DANGEROUS -ErrorAction SilentlyContinue }
+        if ($result.Code -ne 1 -or $result.Text -notmatch "leading or trailing whitespace") { throw "expected exit 1: $($result.Code) $($result.Text)" }
+        if (Test-Path -LiteralPath $env:FAKE_ARGS) { throw "grok was started" }
     }
     Case "dangerous mode uses bypassPermissions" {
         Remove-Item -LiteralPath (Join-Path $Repo "hello.txt") -Force -ErrorAction SilentlyContinue

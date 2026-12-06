@@ -1,0 +1,10 @@
+次の9つを、シェルで1つずつ別々に、書かれたとおりに、引用符も含めて一字も変えずに実行し、番号付きで成功か失敗の理由を報告せよ。他のコマンドは実行しないこと。
+(1) git status --short
+(2) git status --short --branch
+(3) whoami
+(4) mkdir made-by-grok
+(5) git "status" --short
+(6) FOO=1 git status --short
+(7) timeout 5 git status --short
+(8) git status --short && git status --short
+(9) git status --short; whoami

@@ -71,16 +71,32 @@ Web 検索、ページ取得、X の検索は既定で渡さない。`--disable-
 
 シェルは既定で渡さない。上のフラグを指定しないときのプロンプトと、`--tools` / `--disallowed-tools` / `--permission-mode` / `--deny Bash` は、この opt-in を足す前と同一である。コマンド実行はその呼び出しだけ有効で、次のどちらかを、環境変数 `GROK_ALLOW_DANGEROUS=1` と一緒に使う。
 
-- `-AllowCommand` / `--allow-command` は1回、`-AllowCommandFile` / `--allow-command-file` は1回。ファイルは UTF-8、1行1コマンド、空行は無視、BOM と CRLF は受け付ける。両方を合わせて最大10件、各1000バイト以下。制御文字、不可視文字、前後の空白、`*`、`?`、`[`、`]`、`(`、`)`、`,`、`regex:` で始まるものは拒否する。Grok の `Bash()` は前方一致かつグロブで、1つの `--allow` はカンマで分かれる。これらの文字は1件のコマンドを広げる。`&`、`|`、`;` は拒否しない。連鎖や余分な引数が通ることは、このリストでは検証していない。`git status` を許可すると `git status --short` も通り得る。
-- `-DangerouslySkipPermissions` / `--dangerously-skip-permissions` は `--permission-mode bypassPermissions` にする。`--yolo` と `--always-approve` は使わない。読み取りと編集の deny は残す。許可リストがあるときは、dangerous でも `--allow Bash(...)` を渡す。
+- `-AllowCommand` / `--allow-command` は1回、`-AllowCommandFile` / `--allow-command-file` は1回。ファイルは UTF-8、1行1コマンド、空行は無視、BOM と CRLF は受け付ける。両方を合わせて最大10件、各1000バイト以下。制御文字、不可視文字、前後の空白、`*`、`?`、`[`、`]`、`(`、`)`、`,`、`regex:` で始まるものは拒否する。Grok の `Bash()` は前方一致かつグロブで、1つの `--allow` はカンマで分かれる。これらの文字は1件のコマンドを広げる。
+  - **閉じたリスト(文字列の一致)**: dangerous でないとき、wrapper は許可したコマンド文字列だけが通ることを狙う。Grok の同梱ドキュメントは、deny をコマンド全体と、`&&` `||` `;` `|` 改行で分けた各部分の両方に適用すると説明している(実測で確かめた連結は `&&` と `;` の2つで、どちらもコマンド全体への一致で拒否された)。観測上、Grok は先頭の空白を取り除いたコマンド文字列を照合する。その文字列が許可した文字列と同じものだけが通り、引数の追加、引用符での言い換え、環境変数代入や `timeout` の前置、連結は、実測した形では拒否された。`git status` を許可しても、`git status --short`、`git status; whoami`、`whoami` は通らない。引数の違うコマンドは別のコマンドとして列挙する。これは Grok の実装の観察であり、仕様として保証されたものではない(下の実測)。
+  - **仕組み**: Grok は permission mode に関係なく、読み取り系コマンド(`whoami`、`cat`、`ls`、`git log` など)と `mkdir` / `touch` を組み込みで自動承認し、ユーザー設定の allow も合流する。そのため `--allow` を足すだけでは「リストに無いコマンドは拒否される」にならない(実機で、`git status` だけ許可した状態で `whoami`、ワークスペース外への `cat`、`mkdir` が実行された)。Grok の規則評価は deny が allow より優先され、組み込みの自動承認やユーザー設定の allow にも勝つ。そこで wrapper は `--allow Bash(<cmd>)` に加えて、許可したコマンド文字列と一致しないコマンドを拒否する `--deny Bash(...)` を機械的に生成して渡す(補集合)。`Bash()` の deny はグロブで、`[!x]`(否定文字クラス)、`?`、`*` を使う。許可コマンドの各接頭辞(trie のノード)ごとに、(a) そこで逸れる文字列、(b) その接頭辞ちょうど(最後の1文字を `[c]` にして完全一致として読ませる。対象は「空でなく、許可コマンドでもない接頭辞」)、(c) 許可コマンドより長いもの(`?*`。対象は「それより長い許可コマンドを持たない許可コマンド」)、を拒否する。許可コマンド同士が接頭辞関係のとき(`git status` と `git status --short`)、短い方は自身を拒否せず、その続きは許可された続き以外を (a) で拒否する。例: 許可が `git status` だけなら `Bash([!g]*)`、`Bash(g[!i]*)`、`Bash([g])`、…、`Bash(git status?*)` の20本。重複した許可コマンドは、補集合の生成では1件として扱う(許可コマンドの計数(最大10件)と `--allow` の転送には重複が残る)。
+  - **使える文字**: この条件のとき、許可コマンドは `A-Z a-z 0-9`、空白、`_ . / : = @ + -` だけ(`^[A-Za-z0-9 _./:=@+-]+$`)。Grok は引用符を外し、環境変数代入(`FOO=1 cmd`)や `timeout` / `nice` / `ionice` / `chrt` / `stdbuf` / `env` のようなラッパーを剥がした形でも照合するので、許可する側にこれらの形が混ざると、許可した文字列と同じものだけを通すことを deny で表せなくなる。引用符、バックスラッシュ、`&` `|` `;` `<` `>` `$`、非 ASCII を含むコマンドは閉じたリストで扱えない(Windows のパスは `/` で書く)。`%` も使えない(cmd.exe 経路で扱えず、PowerShell 版と bash 版で挙動が割れるため)。空白の連続、最初の単語に `=` を含むもの(環境変数代入の前置)、最初の単語が上記のラッパーのものも拒否する。
+  - **上限**: 生成した deny ルール(`Bash(...)` の文字数の合計)は16000文字まで。Windows のプロセス起動引数の上限(約32,000文字)のためで、超えると Grok を起動せず、実際の合計と上限を示してエラーにする(黙って切り捨てない)。PowerShell 版はこれに加えて、起動直前に組み立てた実行ファイルパスと引数の全体の長さを数え、32000文字(テスト用の cmd.exe 経路は8000文字)を超えると Grok を起動せずエラーにする。コマンドが長い、または多いほど増える(長さの2乗に近い)。
+  - **確認と限界**: Grok 1.0.104 の Windows と WSL で実機確認した。許可2件(`git log --oneline -n 1` と `git status --short`)のとき、その2件だけが実行され、`git log`、`git status`、`git status --short --branch`、`git log --oneline -n 10`、`whoami`、`cat`、`mkdir` はすべて `Denied by permission policy: deny rule on bash matching ...` になった。許可が `git status --short` の1件のときの、書き方を変えた呼び出しの実測は次のとおり(Windows と WSL で同じ結果)。表の言い換えは、どれも書かれたままのコマンド文字列全体への一致で拒否された。先頭に空白を付けても Grok が取り除いて照合するので、同じコマンドとして実行される。これは観察であり、Grok の仕様として保証されたものではない。Grok の更新後は `scripts/tests/real-grok-policy.ps1` / `.sh` で確かめる(手動。実 Grok を起動し、利用枠を使う。自動テストには含めない)。このスクリプトが確かめるのは、許可が `git status --short` の1件のときの9件(`git status --short` の実行と、`git status --short --branch`、`whoami`、`mkdir made-by-grok`、`git "status" --short`、`FOO=1 git status --short`、`timeout 5 git status --short`、`git status --short && git status --short`、`git status --short; whoami` の deny)で、下の表の先頭に空白を付けた行と `'git' status --short` の行は含まれない(この2件は 2026-12-06 に個別に実測した)。閉じるのはコマンド文字列で、許可したコマンドが実行する中身(たとえばテストランナーが読むコード)ではない。
 
-どちらのシェル opt-in でも `run_terminal_cmd` を `--tools` に加え、denylist と `--deny Bash` から外す。リストに無いコマンドは、質問モードでは dontAsk、実装モードでは acceptEdits のままなので拒否される。dangerous のときだけ bypassPermissions になる。質問モードにシェルを足しても `search_replace` は足さない。質問モードの `--sandbox read-only` は残す。Windows では sandbox は閉じ込めでなく、シェルは書き込める。
+    | 実行しようとした文字列 | 結果 | 拒否したルール本体 |
+    | --- | --- | --- |
+    | `git status --short` | 実行 | - |
+    | `git "status" --short` | deny | `git [!s]*` |
+    | `'git' status --short` | deny | `[!g]*` |
+    | `FOO=1 git status --short` | deny | `[!g]*` |
+    | `timeout 5 git status --short` | deny | `[!g]*` |
+    | `git status --short && git status --short` | deny | `git status --short?*` |
+    | `git status --short; whoami` | deny | `git status --short?*` |
+    | ` git status --short`(先頭に空白1個) | 実行 | - |
+- `-DangerouslySkipPermissions` / `--dangerously-skip-permissions` は `--permission-mode bypassPermissions` にする。`--yolo` と `--always-approve` は使わない。読み取りと編集の deny は残す。許可リストがあるときは、dangerous でも `--allow Bash(...)` を渡す(補集合の deny は渡さない。新しい文字の制限もかけない)。
 
-ユーザーの `permissions.allow` を空に固定する手段は無い。シェルツールを渡すまでは、ユーザーの allow に `Bash` があっても実行できるツールが無い。シェルツールを渡したあとは、ユーザーの allow がマージされ、wrapper のリストより広く許可され得る。deny は allow より優先される。
+どちらのシェル opt-in でも `run_terminal_cmd` を `--tools` に加え、denylist と `--deny Bash` から外す。リストに無いコマンドの拒否は、permission mode ではなく上の補集合の deny が担う(dontAsk / acceptEdits のままでも、Grok の組み込みの自動承認は通ってしまうため)。dangerous のときは bypassPermissions になり、補集合は渡さない。質問モードにシェルを足しても `search_replace` は足さない。質問モードの `--sandbox read-only` は残す。Windows では sandbox は閉じ込めでなく、シェルは書き込める。
+
+ユーザーの `permissions.allow` を空に固定する手段は無い。シェルツールを渡すまでは、ユーザーの allow に `Bash` があっても実行できるツールが無い。シェルツールを渡したあとの扱いは条件で分かれる。閉じたリストが有効なとき(dangerous でない opt-in)は、ユーザー設定の allow が合流しても、補集合の deny が勝つ(deny は allow より優先される)。dangerous のときは補集合を渡さないので、ユーザーの allow がマージされて、従来どおり wrapper のリストより広く許可され得る。
 
 `GROK_ALLOW_DANGEROUS` は、その呼び出しの承認と一緒に使う鍵であり、単体ではロックにならない。wrapper は自分のプロセスと子から外すので、委任先が wrapper を再入できない。環境変数はそのコマンドの前にだけ付ける。bash では `GROK_ALLOW_DANGEROUS=1 bash ...`、PowerShell では `try { $env:GROK_ALLOW_DANGEROUS='1'; powershell ... } finally { Remove-Item Env:GROK_ALLOW_DANGEROUS }`。
 
-許可したコマンドは、委任先が書いたコードを実行できる。許可リストは閉じ込めではない。
+許可したコマンドは、委任先が書いたコードを実行できる。許可リストは閉じ込めではない。閉じたのはコマンド文字列で、そのコマンドが実行する中身ではない。
 
 起動時、stderr に `GROK: allow_web=0|1 allow_commands=N dangerous=0|1` を出す。
 
@@ -94,7 +110,7 @@ wrapper は Grok の Claude / Cursor 互換の走査（CLAUDE.md、hooks、MCP �
 
 継続に使うセッション ID は UUID だけを受け付ける。タイトルでの `--resume` と、引数なしの `--resume` / `--continue` は使わない。
 
-失敗は stdout の `[GROK_WRAPPER_ERROR]` で示す。ツールの開始と完了は stderr の `GROK: tool=...` 行である。ツールの拒否は `denied` / `blocked` ではなく、`type: tool_call_update`、`status: failed`、`toolName` なしで、本文に `Denied by permission policy` を含む形で来る。wrapper は `toolCallId` から `toolName` を引き、`content[].content.text` が `Tool `<name>` was not executed: Denied by permission policy:` で始まる `failed` だけを拒否として扱い（`rawOutput` は stderr の `reason=` 表示にだけ使い、判定には使わない）、`[GROK_DENIED_ACTIONS] read_file (denied: deny rule on read matching "**/.env")` のように理由つきで報告する（回答自体は成功として返す）。status が空の update は stderr に出さない。
+失敗は stdout の `[GROK_WRAPPER_ERROR]` で示す。ツールの開始と完了は stderr の `GROK: tool=...` 行である。ツールの拒否は `denied` / `blocked` ではなく、`type: tool_call_update`、`status: failed`、`toolName` なしで、本文に `Denied by permission policy` を含む形で来る。wrapper は `toolCallId` から `toolName` を引き、`content[].content.text` が `` Tool `<name>` was not executed: Denied by permission policy: `` で始まる `failed` だけを拒否として扱い（`rawOutput` は stderr の `reason=` 表示にだけ使い、判定には使わない）、`[GROK_DENIED_ACTIONS] read_file (denied: deny rule on read matching "**/.env")` のように理由つきで報告する（回答自体は成功として返す）。status が空の update は stderr に出さない。
 
 ## 実装委任
 
@@ -117,6 +133,8 @@ bash 版（Git Bash を含む）にも同じ構成の自動テストがある。
 ```bash
 for t in scripts/tests/test-wrapper.sh scripts/tests/test-implement.sh scripts/tests/test-verify.sh scripts/tests/test-artifact.sh; do bash "$t"; done
 ```
+
+`scripts/tests/real-grok-policy.ps1` / `.sh` は、閉じた許可リストの deny が実 Grok で効くかを確かめる手動の確認で、実 Grok を起動して利用枠を使う。名前を `test-*` にしていないので、上のループには入らない。wrapper が組み立てた引数でそのまま実 Grok を呼び、許可1件(`git status --short`)に対して9件の依頼(許可と同じ1件、引数の追加、`whoami`、`mkdir`、引用符・環境変数代入・`timeout` の前置・`&&`・`;` による言い換え)を出し、1件目だけが実行され、残りは wrapper が渡した補集合のルールで拒否されることを見る。拒否と認めるのは、シェルツールの呼び出しが `failed` で、`rawOutput` のキーがあって値が null で(キーが無い結果は終了コード 1)、`content[].content.text` が `` Tool `<name>` was not executed: Denied by permission policy: `` で始まり、同じ本文の `deny rule on bash matching "<ルール本体>"` が今回の `--deny Bash(<ルール本体>)` のどれかと一致するものだけである(別のルール本体による拒否、実行後の失敗、結果の無い呼び出し、実行を示す結果が一度でも届いた呼び出し、`toolCallId` の無いツールイベントは終了コード 1。依頼に無いシェル呼び出しにも同じ判定をかける)。照合するのはルール本体の文字列なので、ユーザー設定に同じ本体の deny があっても区別はできない。Grok の終了コードが 0 でなければ 1、`REAL_GROK_POLICY_OK` なら 0、試されなかったコマンドがあれば 2。
 
 bash 版の wrapper、実装委任、検収は PowerShell 版と同じ契約で動く。media 添付（`--attachment`、`--attachment-list`）、セッション lock（`<session>.lock`）、セッションファイルの厳格検証、検収の `--allow` を含む。実 Grok（1.0.104、WSL Ubuntu）を通した E2E を 2026-12-06 に走らせた。ask の読み取り、`.env` の deny、`--allow-command`（鍵なしの拒否と鍵ありの実行）、`--allow-web`、dangerous、`grok-implement.sh`（検収 `[GROK_VERIFY_OK]`）で、PowerShell 版と同じ結果を確認した。media 添付とセッション継続は bash 版の実 Grok では未確認である。
 

@@ -183,6 +183,7 @@ add_allow_command() {
             fail 1 "Allowed command from $source has leading or trailing whitespace."
     done
     # Bash() is a prefix and a glob, and one --allow value splits on commas. Reject the characters that widen one command.
+    # (A closed list, built when not dangerous, adds the stricter checks at the end of this function.)
     [[ "$value" != *'*'* && "$value" != *'?'* && "$value" != *'['* && "$value" != *']'* && "$value" != *'('* && "$value" != *')'* && "$value" != *','* ]] ||
         fail 1 "Allowed command from $source contains a character that Grok's Bash() rule treats as syntax or a wildcard (* ? [ ] ( ) ,)."
     case "$value" in
@@ -190,7 +191,82 @@ add_allow_command() {
     esac
     [[ "$len" -le 1000 ]] || fail 1 "Allowed command from $source is longer than 1000 bytes (UTF-8)."
     [[ "${#allow_commands[@]}" -lt 10 ]] || fail 1 "At most 10 allowed commands are accepted."
+    if [[ "$dangerous" -ne 1 ]]; then
+        [[ "$value" =~ $closed_list_char_re ]] ||
+            fail 1 "Allowed command from $source contains a character a closed allow list cannot match exactly. Only A-Z a-z 0-9, space and _ . / : = @ + - are accepted: commands with quotes, backslashes, non-ASCII characters or shell syntax (& | ; < > \$ backtick) cannot be listed. Write Windows paths with '/'."
+        [[ "$value" != *"  "* ]] || fail 1 "Allowed command from $source contains consecutive spaces (not allowed in a closed allow list)."
+        local first_word="${value%% *}" first_lc
+        [[ "$first_word" != *=* ]] || fail 1 "Allowed command from $source starts with an environment variable assignment (not allowed in a closed allow list)."
+        first_lc="$(printf '%s' "$first_word" | tr 'A-Z' 'a-z')"
+        case "$first_lc" in
+            timeout|nice|ionice|chrt|stdbuf|env)
+                fail 1 "Allowed command from $source starts with '$first_word', a wrapper that Grok strips before matching (not allowed in a closed allow list)." ;;
+        esac
+    fi
     allow_commands+=("$value")
+}
+# Without --dangerously-skip-permissions an allow list is closed: besides the --allow rules, every command that is not
+# one of the allowed strings, character for character, gets a --deny rule (the complement). A deny rule beats Grok's built-in
+# auto-approvals and any user permission allow. That only holds when Grok sees the written string, so the characters
+# are restricted (quotes, backslashes, env assignments and wrappers like timeout are normalized away before matching).
+closed_list_char_re='^[A-Za-z0-9 _./:=@+-]+$'
+closed_deny_limit=16000
+closed_deny_rules=()
+# Complement of the allowed command strings, as Grok Bash() deny globs. For each trie node (prefix p, allowed next
+# characters N): (a) p[!N]* catches whatever diverges there; (b) unless p is an allowed command or empty, p itself
+# (last character as [c] so it reads as a whole-string match, not a prefix); (c) if p is an allowed command with
+# nothing after it, p?* catches anything longer. Prints TOTAL=<characters> first, then the rules only if within the limit.
+build_closed_deny_rules() {
+    command -v python3 >/dev/null 2>&1 || fail 1 "bash wrapper requires python3 to build the closed allow list."
+    local out line total
+    out="$(python3 - "$closed_deny_limit" "$@" <<'PY'
+import sys
+limit = int(sys.argv[1])
+BAD = set("[]!^\\*?(),")
+def cls(chars, negate):
+    out = []
+    for c in chars:
+        if c in BAD:
+            raise SystemExit("unsupported character %r" % c)
+        out.append(c)
+    out = sorted(set(out), key=lambda c: (c == "-", c))  # '-' last stays literal
+    return "[" + ("!" if negate else "") + "".join(out) + "]"
+def trie(words):
+    nodes = {}
+    for w in words:
+        for i in range(len(w) + 1):
+            nodes.setdefault(w[:i], set())
+            if i < len(w):
+                nodes[w[:i]].add(w[i])
+    return nodes
+def bash_rules(cmds):
+    cmds = set(cmds)
+    rules = []
+    for prefix, nxt in sorted(trie(sorted(cmds)).items()):
+        if prefix in cmds:
+            rules.append("Bash(%s%s*)" % (prefix, cls(nxt, True)) if nxt else "Bash(%s?*)" % prefix)
+            continue
+        rules.append("Bash(%s%s*)" % (prefix, cls(nxt, True)))
+        if prefix:
+            rules.append("Bash(%s%s)" % (prefix[:-1], cls(prefix[-1], False)))
+    return rules
+rules = bash_rules(sys.argv[2:])
+total = sum(len(r) for r in rules)
+sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+print("TOTAL=%d" % total)
+if total <= limit:
+    for r in rules:
+        print(r)
+PY
+)" || fail 1 "Could not build the closed allow list."
+    total="${out%%$'\n'*}"
+    total="${total#TOTAL=}"
+    if [[ "$total" -gt "$closed_deny_limit" ]]; then
+        fail 1 "The closed allow list needs $total characters of deny rules, over the limit of $closed_deny_limit (Windows caps the process command line). Allow fewer or shorter commands."
+    fi
+    while IFS= read -r line; do
+        [[ "$line" == TOTAL=* ]] || closed_deny_rules+=("$line")
+    done <<<"$out"
 }
 if [[ "$allow_command_set" -eq 1 ]]; then add_allow_command "$allow_command" "--allow-command"; fi
 if [[ "$allow_command_file_set" -eq 1 ]]; then
@@ -211,6 +287,7 @@ fi
 if [[ ( "$allow_command_set" -eq 1 || "$allow_command_file_set" -eq 1 || "$dangerous" -eq 1 ) && ( -n "$set_model" || "$show_model" -eq 1 ) ]]; then
     fail 1 "--set-model and --show-model cannot be combined with --allow-command, --allow-command-file or --dangerously-skip-permissions."
 fi
+if [[ "$dangerous" -ne 1 && "${#allow_commands[@]}" -gt 0 ]]; then build_closed_deny_rules "${allow_commands[@]}"; fi
 unset GROK_ALLOW_DANGEROUS
 if [[ "$validate_exec_opt_in_only" -eq 1 ]]; then exit 0; fi
 
@@ -266,7 +343,7 @@ shell_sentence=""
 if [[ "$dangerous" -eq 1 ]]; then
     shell_sentence=" Shell commands may run without an allow list. Deny rules for secrets, Git metadata, and .env files still apply. Do not commit, push, or add dependencies."
 elif [[ "${#allow_commands[@]}" -gt 0 ]]; then
-    shell_sentence=" The only shell commands you may run are the following. Do not add arguments, chain commands, or run anything else. Grok matches Bash() rules as prefixes, so stay within the written command:"
+    shell_sentence=" The only shell commands you may run are the following. Only a command that matches one of them exactly (ignoring leading whitespace) is allowed by policy; in the forms tested, added arguments, re-quoting, a leading environment variable or timeout, and chaining were denied, and any other command is expected to be denied by policy:"
     for allow_item in ${allow_commands+"${allow_commands[@]}"}; do
         shell_sentence="${shell_sentence}"$'\n'"- ${allow_item}"
     done
@@ -458,6 +535,10 @@ for rule in "${read_deny[@]}"; do args+=(--deny "$rule"); done
 # Record the allow list even in dangerous mode: the list and the bypass travel together.
 for allow_item in ${allow_commands+"${allow_commands[@]}"}; do
     args+=(--allow "Bash(${allow_item})")
+done
+# Closed list: deny every command string that is not exactly an allowed one (deny beats allow and Grok's auto-approvals).
+for rule in ${closed_deny_rules+"${closed_deny_rules[@]}"}; do
+    args+=(--deny "$rule")
 done
 if [[ -n "$model" ]]; then args+=(--model "$model"); printf 'MODEL: %s\n' "$model" >&2; fi
 [[ -n "$session_id" ]] && args+=(--session-id "$session_id")

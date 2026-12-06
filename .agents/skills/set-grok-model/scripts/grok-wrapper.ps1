@@ -173,7 +173,58 @@ if (($allowRequested -or $dangerous) -and $env:GROK_ALLOW_DANGEROUS -cne '1') {
     Fail 1 "-AllowCommand, -AllowCommandFile and -DangerouslySkipPermissions require the environment variable GROK_ALLOW_DANGEROUS=1 on this invocation."
 }
 # Grok's Bash() rule is a prefix and a glob, and one --allow value splits on commas. Reject the characters
-# that would widen a single command into a pattern. This is stricter than an exact-match allow list.
+# that would widen a single command into a pattern.
+# Without -DangerouslySkipPermissions an allow list is closed: besides the --allow rules, every command that is not
+# one of the allowed strings, character for character, gets a --deny rule (the complement, built below). A deny rule beats Grok's
+# built-in auto-approvals and any user permission allow. That only holds when Grok sees the written string, so the
+# characters are restricted further (quotes, backslashes, env assignments and wrappers like timeout are normalized
+# away by Grok before matching, which would break "exactly one of these strings").
+$ClosedListCharRegex = '\A[A-Za-z0-9 _./:=@+-]+\z'
+$ClosedListWrappers = @('timeout', 'nice', 'ionice', 'chrt', 'stdbuf', 'env')
+$ClosedListDenyLimit = 16000
+function New-ClosedListClass($Chars, [bool]$Negate) {
+    $set = New-Object 'Collections.Generic.SortedSet[string]' ([StringComparer]::Ordinal)
+    foreach ($c in $Chars) {
+        if ('[]!^\*?(),'.Contains([string]$c)) { throw "unsupported character in closed allow list: $c" }
+        [void]$set.Add([string]$c)
+    }
+    $ordered = @($set | Where-Object { $_ -ne '-' })
+    if ($set.Contains('-')) { $ordered += '-' }   # '-' last stays literal inside [...]
+    $bang = if ($Negate) { '!' } else { '' }
+    return '[' + $bang + ($ordered -join '') + ']'
+}
+# Complement of the allowed command strings, as Grok Bash() deny globs. For each trie node (prefix p, allowed next
+# characters N): (a) p[!N]* catches whatever diverges there; (b) unless p is an allowed command or empty, p itself
+# (last character as [c] so it reads as a whole-string match, not a prefix); (c) if p is an allowed command with
+# nothing after it, p?* catches anything longer.
+function New-ClosedListDenyRules([string[]]$Commands) {
+    $cmdSet = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    foreach ($c in $Commands) { [void]$cmdSet.Add($c) }
+    $nodes = New-Object 'Collections.Generic.Dictionary[string,Collections.Generic.SortedSet[string]]' ([StringComparer]::Ordinal)
+    foreach ($w in $cmdSet) {
+        for ($i = 0; $i -le $w.Length; $i++) {
+            $p = $w.Substring(0, $i)
+            if (-not $nodes.ContainsKey($p)) { $nodes[$p] = New-Object 'Collections.Generic.SortedSet[string]' ([StringComparer]::Ordinal) }
+            if ($i -lt $w.Length) { [void]$nodes[$p].Add([string]$w[$i]) }
+        }
+    }
+    $keys = [string[]]@($nodes.Keys)
+    [Array]::Sort($keys, [StringComparer]::Ordinal)
+    $rules = New-Object Collections.Generic.List[string]
+    foreach ($p in $keys) {
+        $next = $nodes[$p]
+        if ($cmdSet.Contains($p)) {
+            if ($next.Count -gt 0) { $rules.Add("Bash($p" + (New-ClosedListClass $next $true) + "*)") }
+            else { $rules.Add("Bash(" + $p + "?*)") }
+            continue
+        }
+        $rules.Add("Bash($p" + (New-ClosedListClass $next $true) + "*)")
+        if ($p.Length -gt 0) {
+            $rules.Add("Bash(" + $p.Substring(0, $p.Length - 1) + (New-ClosedListClass @([string]$p[$p.Length - 1]) $false) + ")")
+        }
+    }
+    return $rules.ToArray()
+}
 $AllowEdgeSpaceRegex = '^[ \u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]|[ \u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]\z'
 $AllowInvisibleRegex = '[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]'
 function Add-AllowCommand([string]$Value, [string]$Source) {
@@ -185,6 +236,13 @@ function Add-AllowCommand([string]$Value, [string]$Source) {
     if ($Value.StartsWith("regex:", [StringComparison]::OrdinalIgnoreCase)) { Fail 1 "Allowed command from $Source starts with 'regex:' (not allowed)." }
     if ([Text.Encoding]::UTF8.GetByteCount($Value) -gt 1000) { Fail 1 "Allowed command from $Source is longer than 1000 bytes (UTF-8)." }
     if ($script:allowCommands.Count -ge 10) { Fail 1 "At most 10 allowed commands are accepted." }
+    if (-not $script:dangerous) {
+        if ($Value -cnotmatch $ClosedListCharRegex) { Fail 1 "Allowed command from $Source contains a character a closed allow list cannot match exactly. Only A-Z a-z 0-9, space and _ . / : = @ + - are accepted: commands with quotes, backslashes, non-ASCII characters or shell syntax (& | ; < > $ ``) cannot be listed. Write Windows paths with '/'." }
+        if ($Value.Contains("  ")) { Fail 1 "Allowed command from $Source contains consecutive spaces (not allowed in a closed allow list)." }
+        $firstWord = $Value.Split(' ')[0]
+        if ($firstWord.Contains("=")) { Fail 1 "Allowed command from $Source starts with an environment variable assignment (not allowed in a closed allow list)." }
+        if ($ClosedListWrappers -contains $firstWord.ToLowerInvariant()) { Fail 1 "Allowed command from $Source starts with '$firstWord', a wrapper that Grok strips before matching (not allowed in a closed allow list)." }
+    }
     $script:allowCommands.Add($Value)
 }
 if ($PSBoundParameters.ContainsKey('AllowCommand')) { Add-AllowCommand $AllowCommand "-AllowCommand" }
@@ -203,6 +261,16 @@ if ($PSBoundParameters.ContainsKey('AllowCommandFile')) {
 }
 if (($allowRequested -or $dangerous) -and ($SetModel -or $ShowModel)) {
     Fail 1 "-SetModel and -ShowModel cannot be combined with -AllowCommand, -AllowCommandFile or -DangerouslySkipPermissions."
+}
+# Closed list: complement deny rules for every allowed command string (not with -DangerouslySkipPermissions).
+$closedDenyRules = @()
+if ($allowCommands.Count -gt 0 -and -not $dangerous) {
+    try { $closedDenyRules = @(New-ClosedListDenyRules $allowCommands.ToArray()) } catch { Fail 1 $_.Exception.Message }
+    $closedDenyChars = 0
+    foreach ($rule in $closedDenyRules) { $closedDenyChars += $rule.Length }
+    if ($closedDenyChars -gt $ClosedListDenyLimit) {
+        Fail 1 "The closed allow list needs $closedDenyChars characters of deny rules, over the limit of $ClosedListDenyLimit (Windows caps the process command line). Allow fewer or shorter commands."
+    }
 }
 # The key is only for this wrapper. The child and any command it runs must not inherit it.
 Remove-Item Env:GROK_ALLOW_DANGEROUS -ErrorAction SilentlyContinue
@@ -259,7 +327,7 @@ if ($dangerous) {
     $shellSentence = " Shell commands may run without an allow list. Deny rules for secrets, Git metadata, and .env files still apply. Do not commit, push, or add dependencies."
 } elseif ($allowCommands.Count -gt 0) {
     $listed = ($allowCommands | ForEach-Object { "- $_" }) -join "`n"
-    $shellSentence = " The only shell commands you may run are the following. Do not add arguments, chain commands, or run anything else. Grok matches Bash() rules as prefixes, so stay within the written command:`n$listed"
+    $shellSentence = " The only shell commands you may run are the following. Only a command that matches one of them exactly (ignoring leading whitespace) is allowed by policy; in the forms tested, added arguments, re-quoting, a leading environment variable or timeout, and chaining were denied, and any other command is expected to be denied by policy:`n$listed"
 }
 # With no new opt-in, these three sentences stay byte-identical to the previous wrapper.
 if ($Mode -eq "ask") {
@@ -379,6 +447,8 @@ if ($Mode -eq "implement") { foreach ($rule in $editDenyRules) { $grokArgs += @(
 foreach ($rule in $readDenyRules) { $grokArgs += @("--deny", $rule) }
 # Record the allow list even in dangerous mode, matching add_antigravitycli: the list and the bypass travel together.
 foreach ($cmd in $allowCommands) { $grokArgs += @("--allow", ("Bash(" + $cmd + ")")) }
+# Closed list: deny every command string that is not exactly an allowed one (deny beats allow and Grok's auto-approvals).
+foreach ($rule in $closedDenyRules) { $grokArgs += @("--deny", $rule) }
 if ($Model) { $grokArgs += @("--model", $Model); [Console]::Error.WriteLine("MODEL: $Model") }
 if ($SessionId) { $grokArgs += @("--session-id", $SessionId) }
 if ($Resume) { $grokArgs += @("--resume", $Resume) }
@@ -394,16 +464,23 @@ for ($i = 0; $i -lt $grokArgs.Count; $i++) {
 
 $info = New-Object Diagnostics.ProcessStartInfo
 if ([IO.Path]::GetExtension($grok) -ieq ".cmd" -or [IO.Path]::GetExtension($grok) -ieq ".bat") {
-    # The real grok is grok.exe; this cmd.exe path is only used by the test fake (grok.cmd). Parentheses stay safe because Quote-Arg quotes them.
+    # The real grok is grok.exe; this cmd.exe path is only used by the test fake (grok.cmd). Parentheses stay safe because Quote-Arg quotes them. '!' is allowed: closed-list deny rules contain [!x], and cmd.exe is started with /v:off (delayed expansion explicitly off), so it is not expanded.
     foreach ($value in @($grok) + $grokArgs) {
-        if ($value -match '[\r\n&|<>^%!"]') { Fail 1 "Unsafe character in argument for cmd.exe dispatch: $value" }
+        if ($value -match '[\r\n&|<>^%"]') { Fail 1 "Unsafe character in argument for cmd.exe dispatch: $value" }
     }
     $info.FileName = $env:ComSpec
     $inner = (@($grok) + $grokArgs | ForEach-Object { Quote-Arg $_ }) -join " "
-    $info.Arguments = '/d /s /c "' + $inner + '"'
+    $info.Arguments = '/d /v:off /s /c "' + $inner + '"'
 } else {
     $info.FileName = $grok
     $info.Arguments = ($grokArgs | ForEach-Object { Quote-Arg $_ }) -join " "
+}
+# Windows caps the whole command line (executable path + arguments): 32767 characters for CreateProcess, and cmd.exe has a lower
+# limit for the test fake. Count what is about to be started and refuse (do not truncate) when it is over.
+$cmdLineLength = $info.FileName.Length + 3 + $info.Arguments.Length
+$cmdLineLimit = if ([IO.Path]::GetExtension($grok) -ieq ".cmd" -or [IO.Path]::GetExtension($grok) -ieq ".bat") { 8000 } else { 32000 }
+if ($cmdLineLength -gt $cmdLineLimit) {
+    Fail 1 "The grok command line is $cmdLineLength characters (executable path plus arguments), over the limit of $cmdLineLimit. Grok was not started. Allow fewer or shorter commands."
 }
 $info.WorkingDirectory = $resolvedWorkDir
 # Disable Claude/Cursor compatibility scans for the child only (CLAUDE.md, hooks, MCP configs, rules, skills).

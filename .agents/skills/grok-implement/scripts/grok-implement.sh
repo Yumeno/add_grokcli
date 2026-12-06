@@ -77,7 +77,7 @@ def bad_text(value):
     if "\ufeff" in value:
         return True
     return any(unicodedata.category(ch) == "Cc" for ch in value)
-cmd_ok = cmd_set and len(cmd) > 0 and not bad_text(cmd)
+cmd_ok = cmd_set and len(cmd) > 0 and not cmd.isspace() and not bad_text(cmd)
 file_text = None
 file_ok = False
 if file_set:
@@ -673,8 +673,11 @@ try:
         parts = ["## 実行許可の追記(この呼び出しのみ。第 6 項の例外)"]
         if dangerous:
             parts.append("呼び出し元の明示的な指示により、この呼び出しではシェルコマンドの実行が承認なしで許可されている。")
-        if listed:
-            parts.append("呼び出し元の明示的な指示により、この呼び出しでは次のコマンドの実行が許可されている。Grok の Bash() は前方一致であり、完全一致ではない。書いたコマンドのうしろに引数が付いたものも通り得る。`;` や `&&` でつないだ列は、呼び出し元が許可した範囲ではない。")
+        if listed and dangerous:
+            parts.append("呼び出し元の明示的な指示により、この呼び出しでは次のコマンドの実行が許可されている。`;` や `&&` でつないだ列は、呼び出し元が許可した範囲ではない。")
+            parts.extend("- %s" % item for item in listed)
+        elif listed:
+            parts.append("呼び出し元の明示的な指示により、この呼び出しでは次のコマンドの実行が許可されている。先頭の空白を除いたコマンド文字列が列挙したものと同じものだけがポリシーで許可される。引数の追加、引用符での言い換え、環境変数代入や `timeout` の前置、連結は、実測した形では拒否された。別のコマンドも拒否される想定である。")
             parts.extend("- %s" % item for item in listed)
         parts.append("許可されたコマンドは、依頼の検証に必要な範囲でだけ実行する。実行した場合は結果を報告し、実行しなかった・できなかったものは `### Verification Plan` に書く。")
         parts.append("第 1〜4 項の制約(対象リポジトリ外の変更、`.git`・認証情報・`.env` の変更、破壊的 Git 操作、commit、push、PR 作成、依存追加)は変わらない。許可されたコマンドの実行を口実にこれらを行わない。")

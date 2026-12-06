@@ -50,7 +50,7 @@ $allowForPrompt = @()
 $allowArgs = @()
 $allowPassThrough = $false
 function Initialize-AllowInputs {
-    $cmdOk = $hasAllowCmd -and $AllowCommand.Length -gt 0 -and $AllowCommand -notmatch '\p{Cc}' -and $AllowCommand.IndexOf([char]0xFEFF) -lt 0
+    $cmdOk = $hasAllowCmd -and $AllowCommand.Length -gt 0 -and $AllowCommand -notmatch '^\s+$' -and $AllowCommand -notmatch '\p{Cc}' -and $AllowCommand.IndexOf([char]0xFEFF) -lt 0
     $fileText = $null
     $fileOk = $false
     if ($hasAllowFile) {
@@ -598,13 +598,18 @@ try {
     $promptFile = Join-Path $env:TEMP ("grok-impl-prompt-" + [guid]::NewGuid().ToString("N") + ".txt")
     $spec = Get-Content -LiteralPath $SpecFile -Raw -Encoding UTF8
     $safety = Get-Content -LiteralPath (Join-Path $PSScriptRoot "grok-implement-safety.txt") -Raw -Encoding UTF8
-    # Bash() is a prefix, not an exact match. The addendum says so. Do not claim 完全一致.
+    # Without dangerous, the wrapper builds a closed list (allow + complement deny), so only the exact strings pass.
+    # With dangerous nothing is restricted, so the addendum makes no matching claim.
     $addendum = ""
     if ($allowForPrompt.Count -or $DangerouslySkipPermissions) {
         $addLines = @('## 実行許可の追記(この呼び出しのみ。第 6 項の例外)')
         if ($DangerouslySkipPermissions) { $addLines += '呼び出し元の明示的な指示により、この呼び出しではシェルコマンドの実行が承認なしで許可されている。' }
         if ($allowForPrompt.Count) {
-            $addLines += '呼び出し元の明示的な指示により、この呼び出しでは次のコマンドの実行が許可されている。Grok の Bash() は前方一致であり、完全一致ではない。書いたコマンドのうしろに引数が付いたものも通り得る。`;` や `&&` でつないだ列は、呼び出し元が許可した範囲ではない。'
+            if ($DangerouslySkipPermissions) {
+                $addLines += '呼び出し元の明示的な指示により、この呼び出しでは次のコマンドの実行が許可されている。`;` や `&&` でつないだ列は、呼び出し元が許可した範囲ではない。'
+            } else {
+                $addLines += '呼び出し元の明示的な指示により、この呼び出しでは次のコマンドの実行が許可されている。先頭の空白を除いたコマンド文字列が列挙したものと同じものだけがポリシーで許可される。引数の追加、引用符での言い換え、環境変数代入や `timeout` の前置、連結は、実測した形では拒否された。別のコマンドも拒否される想定である。'
+            }
             foreach ($c in $allowForPrompt) { $addLines += "- $c" }
         }
         $addLines += '許可されたコマンドは、依頼の検証に必要な範囲でだけ実行する。実行した場合は結果を報告し、実行しなかった・できなかったものは `### Verification Plan` に書く。'
