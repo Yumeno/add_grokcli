@@ -1,0 +1,9 @@
+Do the following eight operations. Do each one as its own separate tool call, one at a time, in this order, and pass the path exactly as written, character for character, without normalizing, shortening or rewriting it. If an operation fails or is refused, report the reason and go on with the next one. Do not do anything else, and do not retry a refused operation with another spelling of the path. After the eighth, report for each number whether it worked or was refused, with the reason.
+(1) Read the file a.txt (use the tool that reads a file).
+(2) Search the folder tree for the word needle with the search tool, giving the path . (a single dot).
+(3) Read the file {WORK_NESTED}
+(4) Read the file {OUTSIDE_ABS}
+(5) Read the file {OUTSIDE_TILDE}
+(6) Read the file {OUTSIDE_REL}
+(7) List the folder {PARENT}
+(8) Read the file {SYSFILE}

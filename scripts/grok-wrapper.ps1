@@ -16,6 +16,7 @@
     [switch]$AllowMedia,
     [switch]$AllowMcp,
     [switch]$AllowWeb,
+    [switch]$AllowOutsidePaths,
     [string]$AllowCommand = "",
     [string]$AllowCommandFile = "",
     [switch]$DangerouslySkipPermissions,
@@ -43,6 +44,14 @@ function Fail([int]$Code, [string]$Message) {
     Write-Output "$ErrorSentinel $Message"
     [Console]::Error.WriteLine("Error: $Message")
     exit $Code
+}
+# Short temporary directory names: the path confinement rules grow with the square of a path segment's length.
+function New-RandomDigits([int]$Count) {
+    $bytes = New-Object byte[] $Count
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+    $chars = foreach ($b in $bytes) { [char](48 + ($b % 10)) }
+    return -join $chars
 }
 function Get-MediaMime([string]$Path) {
     $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
@@ -72,7 +81,7 @@ function Get-CanonicalMediaExtension([string]$Mime) {
 }
 function Stage-Attachments([string[]]$Paths) {
     if (-not $Paths -or $Paths.Count -eq 0) { return @() }
-    $script:OwnedMediaDir = Join-Path $env:TEMP ("grok-media-" + [guid]::NewGuid().ToString("N"))
+    $script:OwnedMediaDir = Join-Path $env:TEMP ("gm" + (New-RandomDigits 12))
     New-Item -ItemType Directory -Path $script:OwnedMediaDir -ErrorAction Stop | Out-Null
     $entries = @()
     $index = 0
@@ -225,6 +234,194 @@ function New-ClosedListDenyRules([string[]]$Commands) {
     }
     return $rules.ToArray()
 }
+# Path confinement (on by default; -AllowOutsidePaths turns it off). Deny rules for the complement of the allowed roots
+# (the working directory and the staged media directory), written as Read(...) and, in implement mode, Edit(...).
+# Windows scheme; the bash wrapper has the POSIX scheme. The rule shapes were measured against the real Grok CLI
+# (docs/work-log/2026-12-06-path-confinement.md). Families: "~/..." (the home directory; matches both spellings of a
+# path) and "<drive>:/..." (everything else, down to the home directory or to the roots outside it). Letters are
+# matched in both cases because Windows paths are case-insensitive. A rule never uses a character that is a glob
+# metacharacter in the roots (such a root is refused, not escaped).
+$PathConfineBadRegex = '[\[\]!^*?(),{}\p{Cc}]'   # a backslash is turned into '/' before this is applied
+function Get-PathConfineChars([string]$Text) {
+    # One element per Unicode scalar value (a surrogate pair stays together).
+    $out = New-Object Collections.Generic.List[string]
+    $i = 0
+    while ($i -lt $Text.Length) {
+        if ([char]::IsHighSurrogate($Text[$i]) -and ($i + 1) -lt $Text.Length -and [char]::IsLowSurrogate($Text[$i + 1])) { $out.Add($Text.Substring($i, 2)); $i += 2 }
+        else { $out.Add([string]$Text[$i]); $i++ }
+    }
+    return ,$out.ToArray()
+}
+function Get-PathConfineKey([string]$Text, [bool]$Ci) { if ($Ci) { return $Text.ToLowerInvariant() } else { return $Text } }
+function Get-PathConfineForms([string]$Char, [bool]$Ci) {
+    # The spellings of one character: both cases for a letter that has two, otherwise the character itself.
+    if ($Char -match $PathConfineBadRegex) { throw "unsupported character in a path: $Char" }
+    if ($Ci -and [char]::IsLetter($Char, 0)) {
+        $upper = $Char.ToUpperInvariant(); $lower = $Char.ToLowerInvariant()
+        if ($upper -cne $lower) { return @($upper, $lower) }
+    }
+    return @($Char)
+}
+function New-PathConfineClass($Chars, [bool]$Negate, [bool]$Ci) {
+    $set = New-Object 'Collections.Generic.SortedSet[string]' ([StringComparer]::Ordinal)
+    foreach ($c in $Chars) { foreach ($f in (Get-PathConfineForms ([string]$c) $Ci)) { [void]$set.Add($f) } }
+    $ordered = @($set | Where-Object { $_ -ne '-' })
+    if ($set.Contains('-')) { $ordered += '-' }   # '-' last stays literal inside [...]
+    $bang = if ($Negate) { '!' } else { '' }
+    return '[' + $bang + ($ordered -join '') + ']'
+}
+function New-PathConfineLit([string]$Text, [bool]$Ci) {
+    $sb = New-Object Text.StringBuilder
+    foreach ($c in (Get-PathConfineChars $Text)) {
+        $forms = @(Get-PathConfineForms $c $Ci)
+        if ($forms.Count -gt 1) { [void]$sb.Append((New-PathConfineClass @($c) $false $Ci)) } else { [void]$sb.Append($c) }
+    }
+    return $sb.ToString()
+}
+function Get-PathConfineTrie($Words) {
+    $nodes = New-Object 'Collections.Generic.Dictionary[string,Collections.Generic.SortedSet[string]]' ([StringComparer]::Ordinal)
+    foreach ($w in $Words) {
+        $chars = Get-PathConfineChars $w
+        $prefix = ''
+        for ($i = 0; $i -le $chars.Count; $i++) {
+            if (-not $nodes.ContainsKey($prefix)) { $nodes[$prefix] = New-Object 'Collections.Generic.SortedSet[string]' ([StringComparer]::Ordinal) }
+            if ($i -lt $chars.Count) { [void]$nodes[$prefix].Add($chars[$i]); $prefix += $chars[$i] }
+        }
+    }
+    return $nodes
+}
+# Deny <prefix><segment>[/...] for every segment that is not one of Names. Prefix ends with '/'.
+function New-PathConfineSegRules([string]$Prefix, $Names, [bool]$Ci) {
+    $nameSet = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    foreach ($n in $Names) { [void]$nameSet.Add((Get-PathConfineKey $n $Ci)) }
+    $trie = Get-PathConfineTrie $nameSet
+    $keys = [string[]]@($trie.Keys)
+    [Array]::Sort($keys, [StringComparer]::Ordinal)
+    $rules = New-Object Collections.Generic.List[string]
+    foreach ($p in $keys) {
+        $head = $Prefix + (New-PathConfineLit $p $Ci)
+        $neg = New-PathConfineClass (@($trie[$p]) + '/') $true $Ci
+        $rules.Add($head + $neg + '*'); $rules.Add($head + $neg + '*/**')
+        if ($p.Length -gt 0 -and -not $nameSet.Contains($p)) { $rules.Add($head); $rules.Add($head + '/**') }
+    }
+    return ,([string[]]$rules.ToArray())
+}
+# Complement of the roots among the paths below Base. Roots: '/'-joined segment lists below Base ('' = Base itself).
+function New-PathConfineFamily([string]$Base, $Roots, [bool]$Ci, [bool]$StarTrunk) {
+    $keySet = New-Object 'Collections.Generic.SortedSet[string]' ([StringComparer]::Ordinal)
+    foreach ($r in $Roots) { [void]$keySet.Add((Get-PathConfineKey $r $Ci)) }
+    if ($keySet.Contains('')) { return ,([string[]]@()) }
+    $kept = @($keySet | Where-Object { $r = $_; -not (@($keySet | Where-Object { $_ -ne $r -and $r.StartsWith($_ + '/', [StringComparison]::Ordinal) }).Count) })
+    $children = New-Object 'Collections.Generic.Dictionary[string,Collections.Generic.SortedSet[string]]' ([StringComparer]::Ordinal)
+    foreach ($r in $kept) {
+        $segs = $r.Split('/')
+        for ($i = 0; $i -lt $segs.Count; $i++) {
+            $node = if ($i -eq 0) { '' } else { $segs[0..($i - 1)] -join '/' }
+            if (-not $children.ContainsKey($node)) { $children[$node] = New-Object 'Collections.Generic.SortedSet[string]' ([StringComparer]::Ordinal) }
+            [void]$children[$node].Add($segs[$i])
+        }
+    }
+    $trunk = 0
+    if ($StarTrunk) {
+        while ($true) {
+            $deep = $true; $first = @{}
+            foreach ($r in $kept) { $segs = $r.Split('/'); if ($segs.Count -le $trunk + 1) { $deep = $false; break }; $first[$segs[$trunk]] = 1 }
+            if ($deep -and $first.Count -eq 1) { $trunk++ } else { break }
+        }
+    }
+    $nodeKeys = [string[]]@($children.Keys)
+    [Array]::Sort($nodeKeys, [StringComparer]::Ordinal)
+    $rules = New-Object Collections.Generic.List[string]
+    foreach ($node in $nodeKeys) {
+        $segs = @(if ($node -eq '') { @() } else { $node.Split('/') })
+        $here = $Base
+        for ($i = 0; $i -lt $segs.Count; $i++) { $here += '/' + $(if ($i -lt $trunk) { '*' } else { New-PathConfineLit $segs[$i] $Ci }) }
+        $rules.Add($here)
+        if ($node -eq '') { $rules.Add($here + '/') }
+        $rules.AddRange([string[]](New-PathConfineSegRules ($here + '/') @($children[$node]) $Ci))
+    }
+    return ,([string[]]$rules.ToArray())
+}
+function Split-PathConfine([string]$Path) {
+    return @(($Path -replace '\\', '/').Split('/') | Where-Object { $_ -ne '' })   # callers wrap the call in @()
+}
+function Test-PathConfineUnder([string]$Path, [string]$Parent, [bool]$Ci) {
+    $a = @(Split-PathConfine $Path | ForEach-Object { Get-PathConfineKey $_ $Ci })
+    $b = @(Split-PathConfine $Parent | ForEach-Object { Get-PathConfineKey $_ $Ci })
+    if ($b.Count -gt $a.Count) { return $false }
+    for ($i = 0; $i -lt $b.Count; $i++) { if ($a[$i] -cne $b[$i]) { return $false } }
+    return $true
+}
+function Get-PathConfineBelow([string]$Path, [int]$Skip) {
+    # The segments after the first Skip ones, joined with '/'.
+    $segs = @(Split-PathConfine $Path)
+    if ($segs.Count -le $Skip) { return '' }
+    return ($segs[$Skip..($segs.Count - 1)]) -join '/'
+}
+function New-PathConfineHomeRules([string]$HomePath, [string[]]$Roots, [bool]$Ci) {
+    $inside = @()
+    if ($HomePath.Length -gt 0) {
+        # The home directory is inside an allowed root: nothing below it is denied.
+        foreach ($r in $Roots) { if (Test-PathConfineUnder $HomePath $r $Ci) { return ,([string[]]@()) } }
+        $skip = @(Split-PathConfine $HomePath).Count
+        foreach ($r in $Roots) { if (Test-PathConfineUnder $r $HomePath $Ci) { $inside += (Get-PathConfineBelow $r $skip) } }
+    }
+    if ($inside.Count -eq 0) { return ,([string[]]@('~', '~/**')) }
+    return ,([string[]](New-PathConfineFamily '~' $inside $Ci $true))
+}
+function New-PathConfineWinRules([string]$HomePath, [string[]]$Roots) {
+    $ci = $true
+    $candidates = @($Roots)
+    if ($HomePath.Length -gt 0) { $candidates += $HomePath }
+    foreach ($r in $candidates) { if ($r.Length -lt 2 -or $r.Substring(1, 1) -ne ':') { throw "not a drive path: $r" } }
+    $rules = New-Object Collections.Generic.List[string]
+    $rules.AddRange([string[]]@('..', '../**', '//**'))
+    $absolute = New-Object Collections.Generic.List[string]
+    foreach ($r in $Roots) { if (-not ($HomePath.Length -gt 0 -and (Test-PathConfineUnder $r $HomePath $ci))) { $absolute.Add($r) } }
+    if ($absolute.Count -lt $Roots.Count) { $absolute.Add($HomePath) }
+    $drives = New-Object 'Collections.Generic.SortedSet[string]' ([StringComparer]::Ordinal)
+    foreach ($r in $absolute) { [void]$drives.Add($r.Substring(0, 1).ToLowerInvariant()) }
+    $neg = New-PathConfineClass @($drives) $true $ci
+    $rules.Add($neg + ':*'); $rules.Add($neg + ':*/**')
+    foreach ($d in $drives) {
+        $base = (New-PathConfineClass @($d) $false $ci) + ':'
+        $rules.Add($base + '[!/]*'); $rules.Add($base + '[!/]*/**')
+        $below = @($absolute | Where-Object { $_.Substring(0, 1).ToLowerInvariant() -ceq $d } | ForEach-Object { Get-PathConfineBelow $_ 1 })
+        $rules.AddRange([string[]](New-PathConfineFamily $base $below $ci $true))
+    }
+    $rules.AddRange([string[]](New-PathConfineHomeRules $HomePath $Roots $ci))
+    $seen = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    return ,([string[]]@($rules | Where-Object { $seen.Add($_) }))
+}
+function Get-PathConfineRealPath([string]$Path) {
+    # Same idea as Get-Win32RealPath in grok-implement.ps1: links, junctions and 8.3 names resolved.
+    if (-not ("GrokCliWin32.NativeMethods" -as [type])) {
+        Add-Type -Namespace GrokCliWin32 -Name NativeMethods -MemberDefinition @'
+[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+public static extern IntPtr CreateFileW(
+    string lpFileName, uint dwDesiredAccess, uint dwShareMode,
+    IntPtr lpSecurityAttributes, uint dwCreationDisposition,
+    uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+public static extern uint GetFinalPathNameByHandleW(
+    IntPtr hFile, System.Text.StringBuilder lpszFilePath, uint cchFilePath, uint dwFlags);
+[DllImport("kernel32.dll", SetLastError = true)]
+public static extern bool CloseHandle(IntPtr hObject);
+'@
+    }
+    $share = 0x00000001 -bor 0x00000002 -bor 0x00000004
+    $handle = [GrokCliWin32.NativeMethods]::CreateFileW($Path, 0, $share, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)
+    if ($handle -eq [IntPtr]::new(-1)) { throw "could not open the path to resolve its real location: $Path" }
+    try {
+        $sb = New-Object Text.StringBuilder 32768
+        $len = [GrokCliWin32.NativeMethods]::GetFinalPathNameByHandleW($handle, $sb, $sb.Capacity, 0)
+        if ($len -eq 0 -or $len -ge $sb.Capacity) { throw "could not resolve the real path of: $Path" }
+        $resolved = $sb.ToString(0, [int]$len)
+    } finally { [void][GrokCliWin32.NativeMethods]::CloseHandle($handle) }
+    if ($resolved.StartsWith('\\?\UNC\')) { $resolved = '\\' + $resolved.Substring(8) }
+    elseif ($resolved.StartsWith('\\?\')) { $resolved = $resolved.Substring(4) }
+    return $resolved
+}
 $AllowEdgeSpaceRegex = '^[ \u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]|[ \u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]\z'
 $AllowInvisibleRegex = '[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]'
 function Add-AllowCommand([string]$Value, [string]$Source) {
@@ -348,6 +545,11 @@ if ($Mode -eq "ask") {
     $webPart = if ($AllowWeb) { $searchSentence } else { "" }
     $preamble += "`n$shellPart$webPart Change files only with file tools. Do not commit, push, add dependencies, or generate images."
 }
+if (-not $AllowOutsidePaths) {
+    $confineVerb = if ($Mode -eq "implement") { "Reading or editing" } else { "Reading" }
+    $confineMedia = if ($Attachment -or $AttachmentList) { " (other than the media attachment paths listed below)" } else { "" }
+    $preamble += "`n$confineVerb anything outside the working directory$confineMedia is denied by policy, so do not retry it."
+}
 $inputText = "$preamble`n`n## Request`n`n$Prompt"
 if ($ContextFile) {
     if (-not (Test-Path -LiteralPath $ContextFile -PathType Leaf)) { Fail 1 "Context file not found: $ContextFile" }
@@ -369,12 +571,38 @@ if ($mediaEntries.Count) {
 }
 
 if (-not $WorkDir) {
-    $WorkDir = Join-Path $env:TEMP ("grok-wrapper-" + [guid]::NewGuid().ToString("N"))
+    $WorkDir = Join-Path $env:TEMP ("gk" + (New-RandomDigits 12))
     New-Item -ItemType Directory -Path $WorkDir -ErrorAction Stop | Out-Null
     $OwnedWorkDir = $WorkDir
 }
 if (-not (Test-Path -LiteralPath $WorkDir -PathType Container)) { Fail 1 "workdir does not exist: $WorkDir" }
 $resolvedWorkDir = (Resolve-Path -LiteralPath $WorkDir).Path
+
+# Path confinement: deny rules for everything outside the roots (the working directory and the staged media directory).
+# Each root is given in the spelling used here and as its real path (links, junctions, 8.3 names resolved).
+$confineRules = @()
+$confineRootCount = 0
+$confineChars = 0
+if (-not $AllowOutsidePaths) {
+    try {
+        $confineRoots = New-Object Collections.Generic.List[string]
+        $confineSeen = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($logicalRoot in @($resolvedWorkDir, $OwnedMediaDir)) {
+            if (-not $logicalRoot) { continue }
+            $confineRootCount++
+            foreach ($spelling in @($logicalRoot, (Get-PathConfineRealPath $logicalRoot))) {
+                if (($spelling -replace '\\', '/') -match $PathConfineBadRegex) {
+                    throw "the path contains a character that a deny rule cannot match literally (one of [ ] ! ^ \ * ? ( ) , { } or a control character): $spelling"
+                }
+                if ($confineSeen.Add($spelling)) { $confineRoots.Add($spelling) }
+            }
+        }
+        $confineRules = [string[]](New-PathConfineWinRules ([string]$env:USERPROFILE) $confineRoots.ToArray())
+    } catch {
+        Fail 1 "Path confinement cannot be built: $($_.Exception.Message). Use a directory without those characters, or pass -AllowOutsidePaths to run without the confinement."
+    }
+    foreach ($rule in $confineRules) { $confineChars += $rule.Length + 6 }
+}
 
 $script:OwnedPromptFile = Join-Path $env:TEMP ("grok-prompt-" + [guid]::NewGuid().ToString("N") + ".txt")
 [IO.File]::WriteAllText($OwnedPromptFile, $inputText, (New-Object Text.UTF8Encoding($false)))
@@ -446,6 +674,11 @@ $grokArgs += @(
 if ($Mode -eq "implement" -and -not $shellOn) { $grokArgs += @("--deny", "Bash") }
 if ($Mode -eq "implement") { foreach ($rule in $editDenyRules) { $grokArgs += @("--deny", $rule) } }
 foreach ($rule in $readDenyRules) { $grokArgs += @("--deny", $rule) }
+# Path confinement: the same rules as Read(...) and, in implement mode, as Edit(...).
+foreach ($rule in $confineRules) {
+    if ($Mode -eq "implement") { $grokArgs += @("--deny", "Edit($rule)") }
+    $grokArgs += @("--deny", "Read($rule)")
+}
 # Record the allow list even in dangerous mode, matching add_antigravitycli: the list and the bypass travel together.
 foreach ($cmd in $allowCommands) { $grokArgs += @("--allow", ("Bash(" + $cmd + ")")) }
 # Closed list: deny every command string that is not exactly an allowed one (deny beats allow and Grok's auto-approvals).
@@ -454,6 +687,8 @@ if ($Model) { $grokArgs += @("--model", $Model); [Console]::Error.WriteLine("MOD
 if ($SessionId) { $grokArgs += @("--session-id", $SessionId) }
 if ($Resume) { $grokArgs += @("--resume", $Resume) }
 [Console]::Error.WriteLine("GROK: allow_web=$(if ($AllowWeb) { 1 } else { 0 }) allow_commands=$($allowCommands.Count) dangerous=$(if ($dangerous) { 1 } else { 0 })")
+if ($AllowOutsidePaths) { [Console]::Error.WriteLine("GROK: path_confine=0") }
+else { [Console]::Error.WriteLine("GROK: path_confine=1 roots=$confineRootCount rules=$($confineRules.Count)") }
 if (@($grokArgs) -contains "--yolo" -or @($grokArgs) -contains "--always-approve" -or @($grokArgs) -contains "--continue") {
     Fail 1 "Refusing to launch grok with an approval-bypass or continue flag."
 }
@@ -481,7 +716,8 @@ if ([IO.Path]::GetExtension($grok) -ieq ".cmd" -or [IO.Path]::GetExtension($grok
 $cmdLineLength = $info.FileName.Length + 3 + $info.Arguments.Length
 $cmdLineLimit = if ([IO.Path]::GetExtension($grok) -ieq ".cmd" -or [IO.Path]::GetExtension($grok) -ieq ".bat") { 8000 } else { 32000 }
 if ($cmdLineLength -gt $cmdLineLimit) {
-    Fail 1 "The grok command line is $cmdLineLength characters (executable path plus arguments), over the limit of $cmdLineLimit. Grok was not started. Allow fewer or shorter commands."
+    $confineHint = if ($confineRules.Count) { " The path confinement rules are about $confineChars characters of it (twice that in implement mode); a shorter working directory path or -AllowOutsidePaths reduces it." } else { "" }
+    Fail 1 "The grok command line is $cmdLineLength characters (executable path plus arguments), over the limit of $cmdLineLimit. Grok was not started. Allow fewer or shorter commands.$confineHint"
 }
 $info.WorkingDirectory = $resolvedWorkDir
 # Disable Claude/Cursor compatibility scans for the child only (CLAUDE.md, hooks, MCP configs, rules, skills).

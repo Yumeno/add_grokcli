@@ -25,7 +25,9 @@ if ($env:REAL_GROK_BIN) { $RealGrok = $env:REAL_GROK_BIN }
 else {
     try { $RealGrok = (Get-Command grok -ErrorAction Stop).Source } catch { Write-Host "grok not found (set REAL_GROK_BIN)"; exit 1 }
 }
-$Tmp = Join-Path $env:TEMP ("real_grok_policy_" + [guid]::NewGuid().ToString("N"))
+# A short name: the path confinement rules grow with the length of each path segment, and the fake grok.cmd path
+# is limited to 8000 characters of command line.
+$Tmp = Join-Path $env:TEMP ("gq" + (Get-Random -Minimum 100000 -Maximum 999999))
 $Repo = Join-Path $Tmp "repo"
 New-Item -ItemType Directory -Path $Repo -Force | Out-Null
 $exitCode = 1

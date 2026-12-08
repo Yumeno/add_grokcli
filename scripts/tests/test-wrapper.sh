@@ -147,7 +147,7 @@ t_deny_rules() {
     expect_rc 0
     for rule in "${READ_RULES[@]}"; do argv_has "$rule"; done
     for rule in "${EDIT_RULES[@]}"; do argv_lacks "$rule"; done
-    run --mode implement --prompt x --workdir "$WORK"
+    run --mode implement --prompt x --workdir "$WORK" --allow-outside-paths
     expect_rc 0
     for rule in "${READ_RULES[@]}" "${EDIT_RULES[@]}"; do argv_has "$rule"; done
     argv_has Bash
@@ -158,7 +158,7 @@ t_parenthesized_workdir() {
     export FAKE_MODE=success
     local paren="$ROOT/dir(x)"
     mkdir -p "$paren"
-    run --mode ask --prompt x --workdir "$paren"
+    run --mode ask --prompt x --workdir "$paren" --allow-outside-paths
     expect_rc 0
     [[ "$(cat "$FAKE_CWD")" == "$(cd "$paren" && pwd -P)" ]] || die "cwd mismatch: $(cat "$FAKE_CWD")"
     argv_has 'Read(**/.git/**)'
@@ -796,6 +796,247 @@ t_validate_exec_opt_in() {
     run --validate-exec-opt-in-only --dangerously-skip-permissions --allow-command "FOO=1 npm test"
     expect_rc 0
 }
+# Path confinement checks. Reads the deny rules the wrapper passed to the fake grok ($FAKE_ARGS) and judges sample paths
+# with a small glob matcher: '**' crosses '/', '*' and '?' do not, '[abc]' and '[!abc]' match one character that is
+# not '/'; the whole path must match. A path is denied if a confinement rule matches its absolute spelling or, for the
+# "~" rules, its home-relative spelling. Usage: confine_check <Read|Edit> <home> <count|-> in:<path>... out:<path>...
+confine_check() {
+    local out
+    out="$(python3 -I - "$FAKE_ARGS" "$@" <<'PY' 2>&1
+import sys
+from functools import lru_cache
+args_file, kind, home = sys.argv[1], sys.argv[2], sys.argv[3]
+samples = sys.argv[4:]
+lines = open(args_file, encoding="utf-8").read().split("\n")
+rules = []
+for i in range(len(lines) - 1):
+    value = lines[i + 1]
+    if lines[i] == "--deny" and value.startswith(kind + "(") and not value.startswith(kind + "(**/"):
+        rules.append(value[len(kind) + 1:-1])
+def tokens(pat):
+    toks, i = [], 0
+    while i < len(pat):
+        if pat[i] == "[":
+            e = pat.index("]", i + 1)
+            toks.append(pat[i:e + 1])
+            i = e + 1
+        elif pat.startswith("**", i):
+            toks.append("**")
+            i += 2
+        else:
+            toks.append(pat[i])
+            i += 1
+    return toks
+def match(pat, s):
+    toks = tokens(pat)
+    @lru_cache(None)
+    def rec(ti, si):
+        if ti == len(toks):
+            return si == len(s)
+        t = toks[ti]
+        if t == "**":
+            return rec(ti + 1, si) or (si < len(s) and rec(ti, si + 1))
+        if t == "*":
+            return rec(ti + 1, si) or (si < len(s) and s[si] != "/" and rec(ti, si + 1))
+        if si >= len(s):
+            return False
+        if t == "?":
+            return s[si] != "/" and rec(ti + 1, si + 1)
+        if len(t) > 1 and t[0] == "[":
+            body = t[1:-1]
+            neg = body.startswith("!")
+            if neg:
+                body = body[1:]
+            return s[si] != "/" and ((s[si] in body) != neg) and rec(ti + 1, si + 1)
+        return t == s[si] and rec(ti + 1, si + 1)
+    return rec(0, 0)
+def denied(path):
+    cands = [path]
+    h = home.rstrip("/")
+    if h and (path == h or path.startswith(h + "/")):
+        cands.append("~" + path[len(h):])
+    return any(match(r, c) for r in rules for c in cands)
+if not rules:
+    raise SystemExit("no %s confinement rules found" % kind)
+for s in samples:
+    want, path = s.split(":", 1)
+    got = denied(path)
+    if want == "in" and got:
+        raise SystemExit("inside path is denied: %s" % path)
+    if want == "out" and not got:
+        raise SystemExit("outside path is not denied: %s" % path)
+print("checked %d paths against %d rules" % (len(samples), len(rules)))
+PY
+)" || die "confinement check failed: $out"
+}
+# Number of --deny values of the given kind that are not one of the fixed rules (those start with "<kind>(**/").
+confine_count() {
+    local kind="$1" prev="" line n=0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$prev" == "--deny" && "$line" == "$kind("* && "$line" != "$kind(**/"* ]]; then n=$((n + 1)); fi
+        prev="$line"
+    done < "$FAKE_ARGS"
+    printf '%s' "$n"
+}
+t_confine_default() {
+    export FAKE_MODE=success
+    run --mode ask --prompt x --workdir "$WORK"
+    expect_rc 0
+    local rules; rules="$(confine_count Read)"
+    [[ "$rules" -ge 20 ]] || die "too few confinement rules: $rules"
+    [[ "$(confine_count Edit)" -eq 0 ]] || die "ask mode must not carry Edit confinement rules"
+    local real parent; real="$(cd "$WORK" && pwd -P)"; parent="$(dirname "$real")"
+    confine_check Read "$HOME" \
+        "in:$real" "in:$real/a.txt" "in:$real/sub/deep/b.txt" "in:$real/sub/b.txt" "in:a.txt" "in:sub/b.txt" \
+        "out:$parent/other/f.txt" "out:$parent/wor/f.txt" "out:$parent/workx/f.txt" "out:${real}x" "out:$parent" "out:$parent/x.txt" \
+        "out:/etc/hostname" "out:/" "out:/tmp/x" "out:/usr/bin/env" "out:$HOME" "out:$HOME/x.txt" "out:../x.txt"
+    expect_match "$OUT" "GROK: path_confine=1 roots=1 rules=$rules"
+    expect_match "$OUT" 'GROK: allow_web=0 allow_commands=0 dangerous=0'
+    expect_match "$(prompt_text)" 'Reading anything outside the working directory is denied by policy, so do not retry it\.'
+    expect_no_match "$(prompt_text)" 'media attachment paths listed below'
+}
+t_confine_implement_twins() {
+    export FAKE_MODE=success
+    run --mode implement --prompt x --workdir "$WORK"
+    expect_rc 0
+    local r e; r="$(confine_count Read)"; e="$(confine_count Edit)"
+    [[ "$r" -ge 20 && "$r" -eq "$e" ]] || die "Read rules: $r, Edit rules: $e"
+    local read_set edit_set
+    read_set="$(grep -A1 -Fx -- --deny "$FAKE_ARGS" | grep '^Read(' | grep -v '^Read(\*\*/' | sed 's/^Read(//' | LC_ALL=C sort)"
+    edit_set="$(grep -A1 -Fx -- --deny "$FAKE_ARGS" | grep '^Edit(' | grep -v '^Edit(\*\*/' | sed 's/^Edit(//' | LC_ALL=C sort)"
+    [[ "$read_set" == "$edit_set" ]] || die "Edit rules are not the twins of the Read rules"
+    local real; real="$(cd "$WORK" && pwd -P)"
+    confine_check Edit "$HOME" "in:$real/a.txt" "in:$real/sub/b.txt" "out:/etc/hostname" "out:$(dirname "$real")/other.txt" "out:$HOME/x.txt" "out:/"
+    expect_match "$(prompt_text)" 'Reading or editing anything outside the working directory is denied by policy'
+}
+t_confine_dangerous() {
+    export FAKE_MODE=success GROK_ALLOW_DANGEROUS=1
+    run --mode ask --prompt x --workdir "$WORK" --dangerously-skip-permissions --allow-command "git status"
+    expect_rc 0
+    local real; real="$(cd "$WORK" && pwd -P)"
+    confine_check Read "$HOME" "in:$real/a.txt" "out:/etc/hostname" "out:$HOME"
+}
+t_confine_attachments() {
+    export FAKE_MODE=success
+    png_bytes > "$ROOT/att.png"
+    run --prompt inspect --workdir "$WORK" --attachment "$ROOT/att.png"
+    expect_rc 0
+    local prompt staged mediadir real
+    prompt="$(prompt_text)"
+    expect_match "$prompt" 'other than the media attachment paths listed below'
+    staged="$(printf '%s\n' "$prompt" | sed -n 's/^1\. \([^ ]*media-001\.png\) .*/\1/p' | head -n 1)"
+    [[ -n "$staged" ]] || die "no staged path in: $prompt"
+    mediadir="$(dirname "$staged")"; real="$(cd "$WORK" && pwd -P)"
+    confine_check Read "$HOME" "in:$staged" "in:$mediadir/manifest.json" "in:$real/a.txt" \
+        "out:$(dirname "$mediadir")/grok-media-other/media-001.png" "out:$(dirname "$mediadir")" "out:$ROOT/att.png" "out:/etc/hostname"
+    expect_match "$OUT" 'GROK: path_confine=1 roots=2 rules='
+}
+t_confine_opt_out() {
+    export FAKE_MODE=success
+    local mode
+    for mode in ask implement; do
+        run --mode "$mode" --prompt x --workdir "$WORK" --allow-outside-paths
+        expect_rc 0
+        [[ "$(confine_count Read)" -eq 0 && "$(confine_count Edit)" -eq 0 ]] || die "$mode carries confinement rules"
+        expect_match "$OUT" 'GROK: path_confine=0'
+        expect_no_match "$OUT" 'path_confine=1'
+        expect_no_match "$(prompt_text)" 'denied by policy, so do not retry it'
+    done
+    run --mode ask --prompt x --workdir "$WORK" --allow-outside-paths --allow-outside-paths
+    expect_rc_not0
+}
+t_confine_unsupported_workdir() {
+    export FAKE_MODE=success
+    local name bad
+    for name in 'dir(x)' 'a[b' 'a!b' 'a,b' 'a{b}' 'a^b' 'a*b' 'a?b' 'a\b'; do
+        bad="$ROOT/$name"
+        mkdir -p -- "$bad"
+        rm -f -- "$FAKE_ARGS"
+        run --mode ask --prompt x --workdir "$bad"
+        [[ "$RC" -eq 1 ]] || die "$name: expected exit 1, got $RC: $OUT"
+        expect_match "$OUT" 'Path confinement cannot be built: .*Use a directory without those characters, or pass --allow-outside-paths to run without the confinement\.'
+        expect_match "$OUT" '\[GROK_WRAPPER_ERROR\]'
+        [[ ! -e "$FAKE_ARGS" ]] || die "$name: grok was started"
+    done
+    run --mode ask --prompt x --workdir "$ROOT/dir(x)" --allow-outside-paths
+    expect_rc 0
+    [[ "$(cat "$FAKE_CWD")" == "$(cd "$ROOT/dir(x)" && pwd -P)" ]] || die "cwd mismatch: $(cat "$FAKE_CWD")"
+}
+t_confine_unicode_space_workdir() {
+    export FAKE_MODE=success
+    local ws="$ROOT/w s 日本é" real parent
+    mkdir -p -- "$ws"
+    run --mode ask --prompt x --workdir "$ws"
+    expect_rc 0
+    real="$(cd "$ws" && pwd -P)"; parent="$(dirname "$real")"
+    confine_check Read "$HOME" "in:$real" "in:$real/a.txt" "in:$real/sub/b.txt" \
+        "out:$parent/w s 日本/a.txt" "out:${real}x/a.txt" "out:$parent/other/a.txt" "out:$parent" "out:/etc/hostname"
+}
+t_confine_root_entry_collision() {
+    export FAKE_MODE=success
+    local ws="$ROOT/wk2"
+    mkdir -p -- "$ws/etc" "$ws/lib"
+    run --mode ask --prompt x --workdir "$ws"
+    expect_rc 0
+    expect_match "$OUT" 'GROK: path_confine: not closed: /etc \(the working directory has an entry of that name\)'
+    expect_match "$OUT" 'GROK: path_confine: not closed: /lib \(the working directory has an entry of that name\)'
+    argv_lacks 'Read(/etc)'
+    argv_lacks 'Read(/etc/**)'
+    argv_lacks 'Read(/lib/**)'
+    argv_has 'Read(/usr/**)'
+    argv_has 'Read(/usr)'
+    expect_match "$OUT" 'GROK: path_confine=1 roots=1 rules='
+}
+t_confine_unsupported_root_entry() {
+    # A directory directly under "/" whose name has an unsupported character cannot be listed in a rule: warn and skip.
+    local entry
+    entry="$(ls -A / | grep -m1 '[][!^*?(),{}]' || true)"
+    [[ -n "$entry" ]] || skip "no entry with an unsupported character directly under /"
+    export FAKE_MODE=success
+    run --mode ask --prompt x --workdir "$WORK"
+    expect_rc 0
+    expect_match "$OUT" 'GROK: path_confine: not closed: /'
+}
+t_confine_home_unset() {
+    export FAKE_MODE=success
+    HOME="" run --mode ask --prompt x --workdir "$WORK"
+    expect_rc 0
+    argv_has 'Read(~)'
+    argv_has 'Read(~/**)'
+    local n; n="$(grep -c '^Read(~' "$FAKE_ARGS")"
+    [[ "$n" -eq 2 ]] || die "home family is more than ~ and ~/**: $n"
+    local real; real="$(cd "$WORK" && pwd -P)"
+    confine_check Read "" "in:$real/a.txt" "out:/etc/hostname" "out:$(dirname "$real")"
+}
+t_confine_home_inside_workdir() {
+    export FAKE_MODE=success
+    local real; real="$(cd "$WORK" && pwd -P)"
+    mkdir -p -- "$real/hm"
+    HOME="$real/hm" run --mode ask --prompt x --workdir "$WORK"
+    expect_rc 0
+    ! grep -q '^Read(~' "$FAKE_ARGS" || die "a home family rule was built"
+    confine_check Read "$real/hm" "in:$real/a.txt" "in:$real/hm/x.txt" "in:~/x.txt" "in:~" "out:/etc/hostname" "out:$(dirname "$real")"
+}
+t_confine_home_family() {
+    export FAKE_MODE=success
+    [[ -n "${HOME:-}" && -d "$HOME" && -w "$HOME" ]] || skip "no writable home directory"
+    local hw
+    hw="$(mktemp -d "$HOME/gkt.XXXXXX")" || skip "cannot create a directory under the home directory"
+    mkdir -p -- "$hw/work"
+    run --mode ask --prompt x --workdir "$hw/work"
+    local rc="$RC" out="$OUT"
+    local real; real="$(cd "$hw/work" && pwd -P)"
+    local base; base="$(basename "$hw")"
+    local check_rc=0 check_out=""
+    if [[ "$rc" -eq 0 ]]; then
+        check_out="$(confine_check Read "$HOME" "in:$real" "in:$real/a.txt" "in:~/$base/work/a.txt" "out:$hw/other.txt" "out:$HOME/.profile" "out:$HOME/gktx/a" "out:$HOME" "out:/etc/hostname" 2>&1)" || check_rc=$?
+    fi
+    rm -rf -- "$hw"
+    [[ "$rc" -eq 0 ]] || die "exit $rc: $out"
+    [[ "$check_rc" -eq 0 ]] || die "$check_out"
+    ! grep -Fxq -- "Read(~/**)" "$FAKE_ARGS" || die "a root inside the home directory must not deny the whole home family"
+    return 0
+}
 run_case "missing prompt sentinel" t_missing_prompt
 run_case "model priority" t_model_priority
 run_case "set and show model" t_set_show_model
@@ -845,4 +1086,16 @@ run_case "closed list is not built for dangerous or without commands" t_closed_l
 run_case "closed list rejects commands it cannot match exactly" t_closed_list_rejects
 run_case "dangerous mode is opt-in and still records the allow list" t_dangerous_mode
 run_case "validate exec opt-in accepts only those flags" t_validate_exec_opt_in
+run_case "path confinement: default ask mode denies outside paths and allows the working directory" t_confine_default
+run_case "path confinement: implement mode has an Edit twin for every rule" t_confine_implement_twins
+run_case "path confinement: the same rules also apply with dangerous mode" t_confine_dangerous
+run_case "path confinement: staged attachments are allowed" t_confine_attachments
+run_case "path confinement: --allow-outside-paths adds no rule" t_confine_opt_out
+run_case "path confinement: a working directory with an unsupported character is refused before grok starts" t_confine_unsupported_workdir
+run_case "path confinement: a working directory with a space and non-ASCII characters" t_confine_unicode_space_workdir
+run_case "path confinement: a root entry that the working directory also has is left out with a warning" t_confine_root_entry_collision
+run_case "path confinement: a root entry with an unsupported character is left out with a warning" t_confine_unsupported_root_entry
+run_case "path confinement: an unset home directory leaves only ~ in the home family" t_confine_home_unset
+run_case "path confinement: a home directory inside the working directory is not denied" t_confine_home_inside_workdir
+run_case "path confinement: a working directory inside the home directory" t_confine_home_family
 finish
