@@ -916,7 +916,7 @@ Bash(git[! ]*)
         if (@($rules | Where-Object { $_.StartsWith("~") }).Count -ne 0) { throw "a home family rule was built" }
         Assert-Confine $rules @("$PubWork\a.txt", "$inner\x.txt", "~/x.txt", "~") @((Split-Path $PubWork -Parent), "D:\x.txt", "C:\Windows\win.ini") $inner
     }
-    Case "path confinement: long folder names stay short enough for implement mode" {
+    Case "path confinement: a single allowed name uses ? for the leading characters" {
         $env:FAKE_MODE = "success"
         $base = Join-Path $PubRoot "clients"
         $ws = Join-Path $base "auth-svc"
