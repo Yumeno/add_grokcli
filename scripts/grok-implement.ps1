@@ -11,6 +11,7 @@
     [switch]$AllowMedia,
     [switch]$AllowMcp,
     [switch]$AllowWeb,
+    [switch]$AllowOutsidePaths,
     [string]$AllowCommand = "",
     [string]$AllowCommandFile = "",
     [switch]$DangerouslySkipPermissions
@@ -135,8 +136,8 @@ function Initialize-AllowInputs {
     }
     if ($DangerouslySkipPermissions) { $script:allowArgs += "-DangerouslySkipPermissions" }
 }
-if ($hasAllowCmd -or $hasAllowFile -or $DangerouslySkipPermissions -or $AllowWeb) {
-    if ($CloseSession) { Fail 1 "-AllowCommand, -AllowCommandFile, -DangerouslySkipPermissions and -AllowWeb cannot be combined with -CloseSession." }
+if ($hasAllowCmd -or $hasAllowFile -or $DangerouslySkipPermissions -or $AllowWeb -or $AllowOutsidePaths) {
+    if ($CloseSession) { Fail 1 "-AllowCommand, -AllowCommandFile, -DangerouslySkipPermissions, -AllowWeb and -AllowOutsidePaths cannot be combined with -CloseSession." }
 }
 if ($hasAllowCmd -or $hasAllowFile -or $DangerouslySkipPermissions) { Initialize-AllowInputs }
 $requestedRoot = (Resolve-Path -LiteralPath $Repo).Path
@@ -916,6 +917,7 @@ try {
         if ($AllowMedia -or (Test-ImagineRequest $spec)) { $procArgs += "-AllowMedia" }
         if ($AllowMcp) { $procArgs += "-AllowMcp" }
         if ($AllowWeb) { $procArgs += "-AllowWeb" }
+        if ($AllowOutsidePaths) { $procArgs += "-AllowOutsidePaths" }
         $procArgs += $allowArgs
         # Git execution guard on every run, including session continuations. Record before grok, compare
         # by reading files (never git) before grok-verify. core.hooksPath is taken from the config files that are read

@@ -75,7 +75,11 @@ function Quote-Cmd([string]$Value) {
     if ($null -eq $Value) { return '""' }
     return '"' + ($Value -replace '"', '\"') + '"'
 }
+# Path confinement is on by default. Its deny rules (twice as many in implement mode) would push these runs over the
+# 8191 character command line limit of cmd.exe, which starts the fake grok, so Run adds -AllowOutsidePaths unless the
+# case already gave it or it is a -CloseSession run (where the combination is refused).
 function Run([string[]]$Arguments) {
+    if ($Arguments -notcontains "-AllowOutsidePaths" -and $Arguments -notcontains "-CloseSession") { $Arguments = @($Arguments) + "-AllowOutsidePaths" }
     $outFile = Join-Path $Root ("out-" + [guid]::NewGuid().ToString("N") + ".txt")
     $errFile = Join-Path $Root ("err-" + [guid]::NewGuid().ToString("N") + ".txt")
     $allArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $script:Impl) + $Arguments
@@ -243,6 +247,16 @@ try {
         $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
         if ($prompt -notmatch 'untrusted data') { throw "search warning missing" }
         Remove-Item Env:FAKE_PROMPT -ErrorAction SilentlyContinue
+    }
+    Case "allow outside paths is forwarded to the wrapper and refused with close session" {
+        Remove-Item -LiteralPath (Join-Path $Repo "hello.txt") -Force -ErrorAction SilentlyContinue
+        $result = Run @("-SpecFile", $Spec, "-Repo", $Repo, "-AllowOutsidePaths")
+        if ($result.Code -ne 0) { throw $result.Text }
+        if ($result.Text -notmatch 'GROK: path_confine=0') { throw "the wrapper did not get -AllowOutsidePaths: $($result.Text)" }
+        $argv = @(Get-Content -LiteralPath $env:FAKE_ARGS -Encoding UTF8)
+        if (@($argv | Where-Object { $_ -eq "--deny" }).Count -ne 47) { throw "unexpected deny rules: $(@($argv | Where-Object { $_ -eq '--deny' }).Count)" }
+        $result = Run @("-Repo", $Repo, "-Session", (Join-Path $Root "unused-session.json"), "-CloseSession", "-AllowOutsidePaths")
+        if ($result.Code -eq 0 -or $result.Text -notmatch 'cannot be combined with -CloseSession') { throw $result.Text }
     }
     Case "shell opt-in is gated and repeated in the prompt" {
         Remove-Item -LiteralPath (Join-Path $Repo "hello.txt") -Force -ErrorAction SilentlyContinue

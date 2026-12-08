@@ -1,8 +1,22 @@
 ﻿$ErrorActionPreference = "Continue"
 $Wrapper = Join-Path (Split-Path $PSScriptRoot -Parent) "grok-wrapper.ps1"
-$Root = Join-Path $env:TEMP ("grok_wrapper_test_" + [guid]::NewGuid().ToString("N"))
-$Work = Join-Path $Root "work"
+# Short names: the path confinement rules (default on) grow with the square of a path segment's length, and the fake grok
+# is started through cmd.exe, which caps the command line at 8191 characters.
+do { $Root = Join-Path $env:TEMP ("g" + (Get-Random -Minimum 100 -Maximum 999)) } while (Test-Path -LiteralPath $Root)
+$Work = Join-Path $Root "wk"
 New-Item -ItemType Directory -Path $Work -Force | Out-Null
+# A second, even shorter test directory outside the home directory (the public user folder is writable for everyone):
+# the confinement cases that need small rules (implement mode doubles them) run there.
+$PubRoot = $Root
+if ($env:PUBLIC -and (Test-Path -LiteralPath $env:PUBLIC -PathType Container)) {
+    for ($try = 0; $try -lt 20; $try++) {
+        $candidate = Join-Path $env:PUBLIC ("g" + (Get-Random -Minimum 1 -Maximum 99))
+        if (Test-Path -LiteralPath $candidate) { continue }
+        try { New-Item -ItemType Directory -Path $candidate -ErrorAction Stop | Out-Null; $PubRoot = $candidate; break } catch { }
+    }
+}
+$PubWork = Join-Path $PubRoot "w"
+New-Item -ItemType Directory -Path $PubWork -Force | Out-Null
 $env:GROK_BIN = Join-Path $PSScriptRoot "grok.cmd"
 $env:GROK_WRAPPER_CONFIG = Join-Path $Root "grok-wrapper.conf"
 $env:FAKE_ARGS = Join-Path $Root "args.txt"
@@ -15,7 +29,12 @@ function Quote-Cmd([string]$Value) {
     if ($null -eq $Value) { return '""' }
     return '"' + ($Value -replace '"', '\"') + '"'
 }
+# Path confinement is on by default and its rules would push most of these runs over the cmd.exe command line limit
+# (implement mode doubles them). So Run adds -AllowOutsidePaths unless $script:Confine is set; the path confinement
+# cases below use Run-Confined, which does not.
+$script:Confine = $false
 function Run([string[]]$Arguments) {
+    if (-not $script:Confine -and $Arguments -notcontains "-AllowOutsidePaths" -and $Arguments -notcontains "-ValidateExecOptInOnly") { $Arguments = @($Arguments) + "-AllowOutsidePaths" }
     $outFile = Join-Path $Root ("out-" + [guid]::NewGuid().ToString("N") + ".txt")
     $errFile = Join-Path $Root ("err-" + [guid]::NewGuid().ToString("N") + ".txt")
     $allArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $Wrapper) + $Arguments
@@ -78,6 +97,75 @@ function Write-AllowFile([string[]]$Lines) {
     $path = Join-Path $Root ("allow-" + [guid]::NewGuid().ToString("N") + ".txt")
     [IO.File]::WriteAllText($path, (($Lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
     return $path
+}
+function Run-Confined([string[]]$Arguments) {
+    $script:Confine = $true
+    try { return (Run $Arguments) } finally { $script:Confine = $false }
+}
+# Glob matcher for the path confinement rules (no Grok involved): '**' crosses '/', '*' and '?' do not, '[abc]' and
+# '[!abc]' match one character that is not '/'. The rule must match the whole path.
+Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+public static class PathGlob {
+    public static bool Match(string pattern, string s) {
+        List<string> toks = new List<string>();
+        int i = 0;
+        while (i < pattern.Length) {
+            char c = pattern[i];
+            if (c == '[') { int e = pattern.IndexOf(']', i + 1); toks.Add(pattern.Substring(i, e - i + 1)); i = e + 1; }
+            else if (c == '*' && i + 1 < pattern.Length && pattern[i + 1] == '*') { toks.Add("**"); i += 2; }
+            else { toks.Add(c.ToString()); i++; }
+        }
+        return Rec(toks, 0, s, 0, new Dictionary<long, bool>());
+    }
+    static bool Rec(List<string> t, int ti, string s, int si, Dictionary<long, bool> memo) {
+        long key = ((long)ti << 32) | (uint)si;
+        bool cached;
+        if (memo.TryGetValue(key, out cached)) return cached;
+        bool r;
+        if (ti == t.Count) r = si == s.Length;
+        else if (t[ti] == "**") r = Rec(t, ti + 1, s, si, memo) || (si < s.Length && Rec(t, ti, s, si + 1, memo));
+        else if (t[ti] == "*") r = Rec(t, ti + 1, s, si, memo) || (si < s.Length && s[si] != '/' && Rec(t, ti, s, si + 1, memo));
+        else if (si >= s.Length) r = false;
+        else if (t[ti] == "?") r = s[si] != '/' && Rec(t, ti + 1, s, si + 1, memo);
+        else if (t[ti].Length > 1 && t[ti][0] == '[') {
+            string body = t[ti].Substring(1, t[ti].Length - 2);
+            bool neg = body.StartsWith("!");
+            if (neg) body = body.Substring(1);
+            bool inSet = body.IndexOf(s[si]) >= 0;
+            r = s[si] != '/' && (inSet != neg) && Rec(t, ti + 1, s, si + 1, memo);
+        }
+        else r = t[ti][0] == s[si] && Rec(t, ti + 1, s, si + 1, memo);
+        memo[key] = r;
+        return r;
+    }
+}
+"@
+$StdReadRules = @('Read(**/.git)', 'Read(**/.ssh)', 'Read(**/.aws)', 'Read(**/.gnupg)', 'Read(**/.grok)', 'Read(**/.claude)', 'Read(**/.codex)', 'Read(**/.cursor)', 'Read(**/.gemini)', 'Read(**/.ssh/**)', 'Read(**/.aws/**)', 'Read(**/.gnupg/**)', 'Read(**/.grok/**)', 'Read(**/.claude/**)', 'Read(**/.codex/**)', 'Read(**/.cursor/**)', 'Read(**/.gemini/**)', 'Read(**/.git/**)', 'Read(**/.env)', 'Read(**/.env.*)', 'Read(**/*.pem)', 'Read(**/*.key)', 'Read(**/*.p12)', 'Read(**/*.pfx)', 'Read(**/id_rsa*)', 'Read(**/id_ed25519*)')
+$StdEditRules = @('Edit(**/.git/**)', 'Edit(**/.gitmodules)', 'Edit(**/.env)', 'Edit(**/.env.*)', 'Edit(**/.claude/settings*.json)', 'Edit(**/.mcp.json)', 'Edit(**/.cursor/hooks.json)', 'Edit(**/.cursor/mcp.json)', 'Edit(**/.grok/**)', 'Edit(**/.codex/config.toml)', 'Edit(**/.gemini/settings.json)', 'Edit(**/.github/workflows/**)', 'Edit(**/.vscode/tasks.json)', 'Edit(**/.vscode/launch.json)', 'Edit(**/.claude/skills/**)', 'Edit(**/.agents/skills/**)', 'Edit(**/*.pem)', 'Edit(**/*.key)', 'Edit(**/*.p12)', 'Edit(**/*.pfx)')
+# The path confinement patterns in an argv: the Read(...) or Edit(...) values after --deny that are not one of the fixed rules.
+function Get-ConfineRules([string[]]$Argv, [string]$Kind) {
+    $fixed = if ($Kind -eq "Read") { $StdReadRules } else { $StdEditRules }
+    $out = @()
+    for ($i = 0; $i -lt $Argv.Count - 1; $i++) {
+        $v = $Argv[$i + 1]
+        if ($Argv[$i] -eq "--deny" -and $v.StartsWith("$Kind(") -and $fixed -notcontains $v) { $out += $v.Substring($Kind.Length + 1, $v.Length - $Kind.Length - 2) }
+    }
+    return ,$out
+}
+# A path is denied if a rule matches its absolute spelling or, for the "~" rules, its home-relative spelling.
+function Test-Denied([string[]]$Rules, [string]$Path, [string]$HomePath) {
+    $p = $Path -replace '\\', '/'
+    $cands = @($p)
+    $h = ($HomePath -replace '\\', '/').TrimEnd('/')
+    if ($h -and $p.Length -ge $h.Length -and $p.Substring(0, $h.Length) -ieq $h -and ($p.Length -eq $h.Length -or $p[$h.Length] -eq '/')) { $cands += ("~" + $p.Substring($h.Length)) }
+    foreach ($rule in $Rules) { foreach ($c in $cands) { if ([PathGlob]::Match($rule, $c)) { return $true } } }
+    return $false
+}
+function Assert-Confine([string[]]$Rules, [string[]]$Inside, [string[]]$Outside, [string]$HomePath) {
+    foreach ($p in $Inside) { if (Test-Denied $Rules $p $HomePath) { throw "inside path is denied: $p" } }
+    foreach ($p in $Outside) { if (-not (Test-Denied $Rules $p $HomePath)) { throw "outside path is not denied: $p" } }
 }
 function Run-WithKey([string[]]$Arguments) {
     $env:GROK_ALLOW_DANGEROUS = "1"
@@ -673,6 +761,198 @@ Bash(git[! ]*)
             if ($result.Code -ne 0) { throw "dangerous must keep the old validation only: $($result.Text)" }
         } finally { Remove-Item Env:GROK_ALLOW_DANGEROUS -ErrorAction SilentlyContinue }
     }
+    $HomeDir = $env:USERPROFILE
+    $WinOutside = @("D:\x.txt", "Z:\deep\x.txt", "C:\", "C:/", "//server/share/x", "C:\Windows\win.ini", "C:\Program Files\x\y.txt", "C:\Users\Public\x.txt", "../x.txt")
+    Case "path confinement: default ask mode denies outside paths and allows the working directory" {
+        $env:FAKE_MODE = "success"
+        Remove-Item -LiteralPath $env:FAKE_ARGS -Force -ErrorAction SilentlyContinue
+        $result = Run-Confined @("-Mode", "ask", "-Prompt", "x", "-WorkDir", $Work)
+        if ($result.Code -ne 0) { throw $result.Text }
+        $argv = Argv
+        $rules = Get-ConfineRules $argv "Read"
+        if ($rules.Count -lt 50) { throw "too few confinement rules: $($rules.Count)" }
+        if ((Get-ConfineRules $argv "Edit").Count -ne 0) { throw "ask mode must not carry Edit confinement rules" }
+        $parent = Split-Path $Work -Parent
+        $inside = @($Work, "$Work\a.txt", "$Work\sub\deep\b.txt", "$Work/sub/b.txt", $Work.ToUpperInvariant(), ($Work.ToUpperInvariant() + "\A.TXT"), ($Work.ToLowerInvariant() + "\sub\b.txt"), "a.txt", "sub/b.txt")
+        $outside = @("$parent\other\f.txt", "$parent\w\f.txt", "$parent\wkx\f.txt", ($Work + "x"), $parent, "$parent\x.txt", $env:TEMP, $HomeDir, "$HomeDir\Documents\x.txt", "$HomeDir\Desktop") + $WinOutside
+        Assert-Confine $rules $inside $outside $HomeDir
+        if ($result.Text -notmatch 'GROK: path_confine=1 roots=1 rules=(\d+)' -or [int]$matches[1] -ne $rules.Count) { throw "status line missing or wrong: $($result.Text)" }
+        if ($result.Text -notmatch 'GROK: allow_web=0 allow_commands=0 dangerous=0') { throw "allow_web line changed: $($result.Text)" }
+        $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+        if ($prompt -notmatch 'Reading anything outside the working directory is denied by policy, so do not retry it\.') { throw "preamble sentence missing: $prompt" }
+        if ($prompt -match 'media attachment paths listed below') { throw "media wording without attachments" }
+    }
+    Case "path confinement: the same rules also apply with dangerous mode" {
+        $env:FAKE_MODE = "success"
+        $env:GROK_ALLOW_DANGEROUS = "1"
+        try { $result = Run-Confined @("-Mode", "ask", "-Prompt", "x", "-WorkDir", $Work, "-DangerouslySkipPermissions", "-AllowCommand", "git status") } finally { Remove-Item Env:GROK_ALLOW_DANGEROUS -ErrorAction SilentlyContinue }
+        if ($result.Code -ne 0) { throw $result.Text }
+        $rules = Get-ConfineRules (Argv) "Read"
+        Assert-Confine $rules @("$Work\a.txt") @("D:\x.txt", $HomeDir, "C:\Windows\win.ini") $HomeDir
+    }
+    Case "path confinement: a working directory outside the home directory, implement mode has an Edit twin for every rule" {
+        $env:FAKE_MODE = "success"
+        $outsideRoot = $PubRoot
+        if ($PubRoot -eq $Root) { Write-Host "  (skipped: no writable directory outside the home directory)"; return }
+        try {
+            $ws = $PubWork
+            $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $ws)
+            if ($result.Code -ne 0) { throw $result.Text }
+            $argv = Argv
+            $read = Get-ConfineRules $argv "Read"
+            $edit = Get-ConfineRules $argv "Edit"
+            if ($read.Count -lt 20) { throw "too few rules: $($read.Count)" }
+            if ((($read | Sort-Object) -join "`n") -cne (($edit | Sort-Object) -join "`n")) { throw "Edit rules are not the twins of the Read rules" }
+            if ($result.Text -notmatch "GROK: path_confine=1 roots=1 rules=$($read.Count)\b") { throw "status line: $($result.Text)" }
+            $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+            if ($prompt -notmatch 'Reading or editing anything outside the working directory is denied by policy') { throw "implement sentence missing: $prompt" }
+            $homeOut = @("$HomeDir\x.txt", $HomeDir, "C:\Windows\win.ini", $env:PUBLIC, "$env:PUBLIC\other\x.txt", "$outsideRoot\x.txt", $outsideRoot, "$outsideRoot\wx\x.txt", ($ws + "x\a.txt")) + $WinOutside
+            Assert-Confine $edit @($ws, "$ws\a.txt", "$ws\sub\b.txt", $ws.ToUpperInvariant()) $homeOut $HomeDir
+            Assert-Confine $read @($ws, "$ws\a.txt", "$ws\sub\b.txt", $ws.ToUpperInvariant()) $homeOut $HomeDir
+            if (-not (Test-Denied $read "~/x.txt" $HomeDir) -or -not (Test-Denied $read "~" $HomeDir)) { throw "the home family is missing" }
+        } finally { }
+    }
+    Case "path confinement: staged attachments are allowed, other temporary directories are not" {
+        $env:FAKE_MODE = "success"
+        $png = Join-Path $Root "att.png"
+        [IO.File]::WriteAllBytes($png, [byte[]](0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+        # TEMP points at the short directory for this run, so that the staged media directory is a short path too.
+        $previousTemp = $env:TEMP
+        try { $env:TEMP = $PubRoot; $result = Run-Confined @("-Prompt", "inspect", "-WorkDir", $PubWork, "-Attachment", $png) } finally { $env:TEMP = $previousTemp }
+        if ($result.Code -ne 0) { throw $result.Text }
+        $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+        if ($prompt -notmatch '1\. (\S+media-001\.png) ') { throw "no staged path in: $prompt" }
+        $staged = $matches[1]
+        if ((Split-Path $staged -Leaf) -ne "media-001.png" -or (Split-Path (Split-Path $staged -Parent) -Leaf) -notmatch '^gm\d{12}$') { throw "unexpected staged path: $staged" }
+        if ($prompt -notmatch 'other than the media attachment paths listed below') { throw "media wording missing: $prompt" }
+        $rules = Get-ConfineRules (Argv) "Read"
+        $mediaDir = Split-Path $staged -Parent
+        $other = Join-Path (Split-Path $mediaDir -Parent) "gm000000000000"
+        Assert-Confine $rules @($staged, (Join-Path $mediaDir "manifest.json"), "$PubWork\a.txt") @("$other\media-001.png", (Split-Path $mediaDir -Parent), "D:\x.png", "$HomeDir\x.png") $HomeDir
+        if ($result.Text -notmatch 'GROK: path_confine=1 roots=2 rules=\d+') { throw "roots count: $($result.Text)" }
+    }
+    Case "path confinement: -AllowOutsidePaths adds no rule" {
+        $env:FAKE_MODE = "success"
+        foreach ($mode in @("ask", "implement")) {
+            $result = Run-Confined @("-Mode", $mode, "-Prompt", "x", "-WorkDir", $Work, "-AllowOutsidePaths")
+            if ($result.Code -ne 0) { throw $result.Text }
+            $argv = Argv
+            if ((Get-ConfineRules $argv "Read").Count -ne 0 -or (Get-ConfineRules $argv "Edit").Count -ne 0) { throw "$mode carries confinement rules" }
+            if ($result.Text -notmatch 'GROK: path_confine=0' -or $result.Text -match 'path_confine=1') { throw "status: $($result.Text)" }
+            $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+            if ($prompt -match 'denied by policy, so do not retry it') { throw "$mode preamble still has the confinement sentence" }
+            if (@($argv | Where-Object { $_ -eq "--deny" }).Count -ne $(if ($mode -eq "ask") { $StdReadRules.Count } else { 1 + $StdReadRules.Count + $StdEditRules.Count })) { throw "$mode deny count changed" }
+        }
+    }
+    Case "path confinement: a working directory with an unsupported character is refused before grok starts" {
+        $env:FAKE_MODE = "success"
+        foreach ($name in @("dir(x)", "a[b", "a!b", "a,b", "a{b}", "a^b")) {
+            $bad = Join-Path $Root $name
+            New-Item -ItemType Directory -Path $bad -Force | Out-Null
+            Remove-Item -LiteralPath $env:FAKE_ARGS -Force -ErrorAction SilentlyContinue
+            $result = Run-Confined @("-Mode", "ask", "-Prompt", "x", "-WorkDir", $bad)
+            if ($result.Code -ne 1) { throw "$name : expected exit 1, got $($result.Code): $($result.Text)" }
+            if ($result.Text -notmatch 'Path confinement cannot be built: .* Use a directory without those characters, or pass -AllowOutsidePaths to run without the confinement\.') { throw "$name : message: $($result.Text)" }
+            if ($result.Text -notmatch '\[GROK_WRAPPER_ERROR\]') { throw "$name : sentinel missing" }
+            if (Test-Path -LiteralPath $env:FAKE_ARGS) { throw "$name : grok was started" }
+        }
+        $paren = Join-Path $Root "dir(x)"
+        $result = Run-Confined @("-Mode", "ask", "-Prompt", "x", "-WorkDir", $paren, "-AllowOutsidePaths")
+        if ($result.Code -ne 0) { throw "the opt-out must still accept it: $($result.Text)" }
+    }
+    Case "path confinement: a UNC working directory is refused" {
+        $unc = "\\localhost\" + ($Root.Substring(0, 1)) + '$\' + $Root.Substring(3) + "\wk"
+        if (-not (Test-Path -LiteralPath $unc -PathType Container)) { Write-Host "  (skipped: administrative share not reachable)"; return }
+        Remove-Item -LiteralPath $env:FAKE_ARGS -Force -ErrorAction SilentlyContinue
+        $result = Run-Confined @("-Mode", "ask", "-Prompt", "x", "-WorkDir", $unc)
+        if ($result.Code -ne 1 -or $result.Text -notmatch 'Path confinement cannot be built') { throw "exit $($result.Code): $($result.Text)" }
+        if (Test-Path -LiteralPath $env:FAKE_ARGS) { throw "grok was started" }
+    }
+    Case "path confinement: a working directory with a space and non-ASCII characters" {
+        $env:FAKE_MODE = "success"
+        $name = "w s " + [char]0x65E5 + [char]0x672C + [char]0x00E9
+        $ws = Join-Path $PubRoot $name
+        New-Item -ItemType Directory -Path $ws -Force | Out-Null
+        $result = Run-Confined @("-Mode", "ask", "-Prompt", "x", "-WorkDir", $ws)
+        if ($result.Code -ne 0) { throw $result.Text }
+        $rules = Get-ConfineRules (Argv) "Read"
+        $parent = Split-Path $ws -Parent
+        $short = "$parent\w s " + [char]0x65E5 + [char]0x672C
+        $extra = $ws + "x"
+        Assert-Confine $rules @($ws, "$ws\a.txt", "$ws\sub\b.txt", ($ws.ToUpperInvariant() + "\A.TXT")) @("$short\a.txt", "$extra\a.txt", "$parent\other\a.txt", $parent, "D:\x.txt") $HomeDir
+    }
+    Case "path confinement: a junction as the working directory allows both spellings" {
+        $env:FAKE_MODE = "success"
+        $real = Join-Path $PubRoot "rd"
+        $link = Join-Path $PubRoot "jn"
+        New-Item -ItemType Directory -Path $real -Force | Out-Null
+        try { New-Item -ItemType Junction -Path $link -Target $real -ErrorAction Stop | Out-Null } catch { Write-Host "  (skipped: junction cannot be created)"; return }
+        $result = Run-Confined @("-Mode", "ask", "-Prompt", "x", "-WorkDir", $link)
+        if ($result.Code -ne 0) { throw $result.Text }
+        $rules = Get-ConfineRules (Argv) "Read"
+        Assert-Confine $rules @("$link\a.txt", "$real\a.txt", "$real\sub\b.txt") @((Join-Path $PubRoot "x.txt"), ($real + "x\a.txt"), "D:\x.txt") $HomeDir
+        (Get-Item -LiteralPath $link).Delete()
+    }
+    Case "path confinement: an unset home directory leaves only ~ in the home family" {
+        $env:FAKE_MODE = "success"
+        $saved = $env:USERPROFILE
+        $env:USERPROFILE = ""
+        try { $result = Run-Confined @("-Mode", "ask", "-Prompt", "x", "-WorkDir", $PubWork) } finally { $env:USERPROFILE = $saved }
+        if ($result.Code -ne 0) { throw $result.Text }
+        $rules = Get-ConfineRules (Argv) "Read"
+        if ($rules -cnotcontains "~" -or $rules -cnotcontains "~/**") { throw "home family missing" }
+        if (@($rules | Where-Object { $_.StartsWith("~") }).Count -ne 2) { throw "home family is more than ~ and ~/**" }
+        Assert-Confine $rules @("$PubWork\a.txt", "$PubWork\sub\b.txt") @((Split-Path $PubWork -Parent), "D:\x.txt", "C:\Windows\win.ini", "~/x.txt") ""
+    }
+    Case "path confinement: a home directory inside the working directory is not denied" {
+        $env:FAKE_MODE = "success"
+        $inner = Join-Path $PubWork "hm"
+        New-Item -ItemType Directory -Path $inner -Force | Out-Null
+        $saved = $env:USERPROFILE
+        $env:USERPROFILE = $inner
+        try { $result = Run-Confined @("-Mode", "ask", "-Prompt", "x", "-WorkDir", $PubWork) } finally { $env:USERPROFILE = $saved }
+        if ($result.Code -ne 0) { throw $result.Text }
+        $rules = Get-ConfineRules (Argv) "Read"
+        if (@($rules | Where-Object { $_.StartsWith("~") }).Count -ne 0) { throw "a home family rule was built" }
+        Assert-Confine $rules @("$PubWork\a.txt", "$inner\x.txt", "~/x.txt", "~") @((Split-Path $PubWork -Parent), "D:\x.txt", "C:\Windows\win.ini") $inner
+    }
+    Case "path confinement: a single allowed name uses ? for the leading characters" {
+        $env:FAKE_MODE = "success"
+        $base = Join-Path $PubRoot "clients"
+        $ws = Join-Path $base "auth-svc"
+        New-Item -ItemType Directory -Path $ws -Force | Out-Null
+        $result = Run-Confined @("-Mode", "ask", "-Prompt", "x", "-WorkDir", $ws)
+        if ($result.Code -ne 0) { throw $result.Text }
+        $rules = Get-ConfineRules (Argv) "Read"
+        $chars = 0; foreach ($r in $rules) { $chars += $r.Length + 16 }   # 16: --deny, Read(), quotes and spaces
+        # Implement mode passes every rule twice (Read and Edit); the limit for grok.exe is 32000 characters.
+        if (2 * $chars -gt 16000) { throw "the rules are $chars characters for Read alone" }
+        if (@($rules | Where-Object { $_ -match '\?\?\?\?\[' }).Count -eq 0) { throw "no rule uses ? for the leading characters" }
+        Assert-Confine $rules @("$ws\a.txt", ($ws.ToUpperInvariant() + "\A.TXT")) @("$base\auth-svx\a.txt", "$base\auth\a.txt", "$base\auth-svc2\a.txt", $base, "D:\x.txt") $HomeDir
+    }
+    Case "path confinement: the command line limit message mentions the confinement" {
+        $env:FAKE_MODE = "success"
+        Remove-Item -LiteralPath $env:FAKE_ARGS -Force -ErrorAction SilentlyContinue
+        $deep = $Work
+        foreach ($i in 1..3) { $deep = Join-Path $deep ("segment" + ("x" * 24)) }
+        New-Item -ItemType Directory -Path $deep -Force | Out-Null
+        $result = Run-Confined @("-Mode", "ask", "-Prompt", "x", "-WorkDir", $deep)
+        if ($result.Code -ne 1 -or $result.Text -notmatch 'command line is \d+ characters' -or $result.Text -notmatch 'limit of 8000') { throw "expected a command line length error: $($result.Code) $($result.Text)" }
+        if ($result.Text -notmatch 'shorter working directory path or -AllowOutsidePaths') { throw "hint missing: $($result.Text)" }
+        if (Test-Path -LiteralPath $env:FAKE_ARGS) { throw "grok was started" }
+    }
+    Case "the wrapper's own temporary directories use short names" {
+        $src = [IO.File]::ReadAllText($Wrapper)
+        if ($src -notmatch '"gk" \+ \(New-RandomDigits 12\)' -or $src -notmatch '"gm" \+ \(New-RandomDigits 12\)') { throw "short temporary directory names are missing" }
+        if ($src -match 'grok-wrapper-" \+|grok-media-" \+') { throw "old temporary directory names remain" }
+        # A run without -WorkDir creates (and removes) a gk<12 digits> directory; the fake records the cwd.
+        $env:FAKE_MODE = "success"
+        $result = Run @("-Prompt", "x")
+        if ($result.Code -ne 0) { throw $result.Text }
+        $cwd = (Get-Content -LiteralPath $env:FAKE_CWD -Raw).Trim()
+        if ((Split-Path $cwd -Leaf) -notmatch '^gk\d{12}$') { throw "working directory name: $cwd" }
+        if (Test-Path -LiteralPath $cwd) { throw "owned working directory was not removed" }
+    }
     Case "utf-8 bom" {
         foreach ($name in @("grok-wrapper.ps1", "grok-verify.ps1", "grok-implement.ps1")) {
             $path = Join-Path (Split-Path $PSScriptRoot -Parent) $name
@@ -681,6 +961,8 @@ Bash(git[! ]*)
         }
     }
 } finally {
+    if ($PubRoot -ne $Root) { Remove-Item -LiteralPath $PubRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item Env:GROK_WRAPPER_MODEL -ErrorAction SilentlyContinue
     Remove-Item Env:FAKE_MODE -ErrorAction SilentlyContinue
     Remove-Item Env:FAKE_STOP -ErrorAction SilentlyContinue

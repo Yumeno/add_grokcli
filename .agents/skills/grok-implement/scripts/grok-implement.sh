@@ -20,6 +20,7 @@ adopt=0
 allow_media=0
 allow_mcp=0
 allow_web=0
+allow_outside_paths=0
 allow_command=""
 allow_command_set=0
 allow_command_file=""
@@ -41,6 +42,9 @@ while [[ $# -gt 0 ]]; do
         --allow-web)
             [[ "$allow_web" -eq 0 ]] || { printf '[GROK_IMPLEMENT_ERROR] --allow-web can be given only once.\n'; exit 1; }
             allow_web=1; shift ;;
+        --allow-outside-paths)
+            [[ "$allow_outside_paths" -eq 0 ]] || { printf '[GROK_IMPLEMENT_ERROR] --allow-outside-paths can be given only once.\n'; exit 1; }
+            allow_outside_paths=1; shift ;;
         --allow-command)
             [[ "$allow_command_set" -eq 0 ]] || { printf '[GROK_IMPLEMENT_ERROR] --allow-command can be given only once.\n'; exit 1; }
             allow_command="${2:-}"; allow_command_set=1; shift 2 ;;
@@ -188,8 +192,8 @@ HPY
 # A value it must reject is passed through unchanged. An unexpected acceptance is still refused.
 shell_opt_in=0
 [[ "$allow_command_set" -eq 1 || "$allow_command_file_set" -eq 1 || "$dangerous" -eq 1 ]] && shell_opt_in=1
-if [[ "$close_session" -eq 1 && ( "$shell_opt_in" -eq 1 || "$allow_web" -eq 1 ) ]]; then
-    fail "--allow-command, --allow-command-file, --dangerously-skip-permissions and --allow-web cannot be combined with --close-session."
+if [[ "$close_session" -eq 1 && ( "$shell_opt_in" -eq 1 || "$allow_web" -eq 1 || "$allow_outside_paths" -eq 1 ) ]]; then
+    fail "--allow-command, --allow-command-file, --dangerously-skip-permissions, --allow-web and --allow-outside-paths cannot be combined with --close-session."
 fi
 allow_run_file=""
 allow_passthrough=0
@@ -292,10 +296,10 @@ bash_bin="${BASH:-bash}"
 # exec replaces this process, so the EXIT trap must not delete the allow file the child still needs.
 trap - EXIT
 # The key goes to the Python process in its environment (not in its command line) and is removed from there at once.
-GROK_IMPLEMENT_KEY_PASSTHROUGH="$danger_key" exec python3 - "$here" "$root" "$spec_file" "$model" "$timeout" "$session" "$close_session" "$adopt" "$allow_media" "$allow_mcp" "$allow_web" "$dangerous" "$allow_run_file" "$bash_bin" "$attachment_list" "$danger_key_set" "$helper_before" "$helper_py" "$common_dir" ${attachments+"${attachments[@]}"} <<'PY'
+GROK_IMPLEMENT_KEY_PASSTHROUGH="$danger_key" exec python3 - "$here" "$root" "$spec_file" "$model" "$timeout" "$session" "$close_session" "$adopt" "$allow_media" "$allow_mcp" "$allow_web" "$dangerous" "$allow_run_file" "$bash_bin" "$attachment_list" "$danger_key_set" "$helper_before" "$helper_py" "$common_dir" "$allow_outside_paths" ${attachments+"${attachments[@]}"} <<'PY'
 import atexit, datetime, hashlib, json, os, re, shutil, stat, subprocess, sys, tempfile, uuid
-here, root, spec_file, model, timeout, session, close_session, adopt, allow_media, allow_mcp, allow_web, dangerous, allow_file, bash_bin, attachment_list, danger_key_set, helper_before_json, helper_py_source, common_dir = sys.argv[1:20]
-attachments = sys.argv[20:]
+here, root, spec_file, model, timeout, session, close_session, adopt, allow_media, allow_mcp, allow_web, dangerous, allow_file, bash_bin, attachment_list, danger_key_set, helper_before_json, helper_py_source, common_dir, allow_outside_paths = sys.argv[1:21]
+attachments = sys.argv[21:]
 danger_key_set = danger_key_set == "1"
 # The key arrived in the environment, not in the command line. It is taken out of the environment at once, so git and
 # grok-verify never inherit it; it is handed only to the process that starts the wrapper (run_bash with_key).
@@ -306,6 +310,7 @@ adopt = adopt == "1"
 allow_media = allow_media == "1"
 allow_mcp = allow_mcp == "1"
 allow_web = allow_web == "1"
+allow_outside_paths = allow_outside_paths == "1"
 dangerous = dangerous == "1"
 def _drop_allow_file():
     if allow_file:
@@ -1064,6 +1069,8 @@ try:
         cmd += ["--allow-mcp"]
     if allow_web:
         cmd += ["--allow-web"]
+    if allow_outside_paths:
+        cmd += ["--allow-outside-paths"]
     if allow_file:
         cmd += ["--allow-command-file", allow_file]
     if dangerous:

@@ -47,6 +47,7 @@ max_turns="0"
 allow_media=0
 allow_mcp=0
 allow_web=0
+allow_outside_paths=0
 allow_command=""
 allow_command_set=0
 allow_command_file=""
@@ -81,6 +82,9 @@ while [[ $# -gt 0 ]]; do
         --allow-web)
             [[ "$allow_web" -eq 0 ]] || fail 1 "--allow-web can be given only once."
             allow_web=1; shift ;;
+        --allow-outside-paths)
+            [[ "$allow_outside_paths" -eq 0 ]] || fail 1 "--allow-outside-paths can be given only once."
+            allow_outside_paths=1; shift ;;
         --allow-command)
             [[ "$allow_command_set" -eq 0 ]] || fail 1 "--allow-command can be given only once (use --allow-command-file for several)."
             allow_command="${2:-}"; allow_command_set=1; shift 2 ;;
@@ -375,6 +379,12 @@ else
     web_part=""; [[ "$allow_web" -eq 1 ]] && web_part="$search_sentence"
     mode_line="${shell_part}${web_part} Change files only with file tools. Do not commit, push, add dependencies, or generate images."
 fi
+if [[ "$allow_outside_paths" -eq 0 ]]; then
+    confine_verb="Reading"; [[ "$mode" == "implement" ]] && confine_verb="Reading or editing"
+    confine_media=""
+    if [[ "${#attachments[@]}" -gt 0 || -n "$attachment_list" ]]; then confine_media=" (other than the media attachment paths listed below)"; fi
+    mode_line="${mode_line}"$'\n'"${confine_verb} anything outside the working directory${confine_media} is denied by policy, so do not retry it."
+fi
 [[ -n "$context_file" && ! -f "$context_file" ]] && fail 1 "Context file not found: $context_file"
 
 command -v python3 >/dev/null 2>&1 || fail 1 "bash wrapper requires python3 to stage media and parse streaming-json."
@@ -480,6 +490,166 @@ fi
 [[ -d "$work_dir" ]] || fail 1 "workdir does not exist: $work_dir"
 work_dir="$(cd "$work_dir" && pwd -P)"
 
+# Path confinement: deny rules for everything outside the roots (the working directory and the staged media directory),
+# POSIX scheme. Each root is given as it is spelled here and as its real path. Letters are matched in both cases only on
+# macOS (case-insensitive file systems). The first path segment is always a literal name taken from a listing of "/"
+# (the folder search reads "/x..." also as relative to the working directory, so a wildcard there would hide workspace
+# files); a name that the working directory also has at its top level is left out with a warning.
+# Rule shapes measured against the real Grok CLI: docs/work-log/2026-12-06-path-confinement.md.
+confine_rules=()
+confine_root_count=0
+if [[ "$allow_outside_paths" -eq 0 ]]; then
+    confine_ci=0
+    if [[ "$(uname -s)" == "Darwin" ]]; then confine_ci=1; fi
+    confine_roots=("$work_dir")
+    if [[ -n "$owned_media" ]]; then confine_roots+=("$owned_media"); fi
+    confine_root_count="${#confine_roots[@]}"
+    confine_out="$(python3 - "$confine_ci" "${HOME:-}" "${confine_roots[@]}" <<'PY'
+import os, sys, unicodedata
+BAD = set("[]!^\\*?(),{}")
+def forms(c, ci):
+    if c in BAD or unicodedata.category(c) == "Cc":
+        raise ValueError("the path contains a character that a deny rule cannot match literally (one of [ ] ! ^ \\ * ? ( ) , { } or a control character)")
+    if ci and c.isalpha():
+        upper, lower = c.upper(), c.lower()
+        if len(upper) == 1 and len(lower) == 1 and upper != lower:
+            return [upper, lower]
+    return [c]
+def cls(chars, negate, ci):
+    out = set()
+    for c in chars:
+        out.update(forms(c, ci))
+    ordered = sorted(out, key=lambda c: (c == "-", c))  # '-' last stays literal
+    return "[" + ("!" if negate else "") + "".join(ordered) + "]"
+def lit(s, ci):
+    return "".join(cls([c], False, ci) if len(forms(c, ci)) > 1 else c for c in s)
+def char_trie(words):
+    nodes = {}
+    for w in words:
+        for i in range(len(w) + 1):
+            nodes.setdefault(w[:i], set())
+            if i < len(w):
+                nodes[w[:i]].add(w[i])
+    return nodes
+def seg_complement(prefix, names, ci):
+    """Deny <prefix><segment>[/...] for every segment that is not one of names. prefix ends with '/'."""
+    key = (lambda s: s.lower()) if ci else (lambda s: s)
+    names = {key(n) for n in names}
+    rules = []
+    # With a single allowed name and case-insensitive matching, the characters before the tested position are
+    # written as '?' (one character) instead of '[Xx]' (four): every other name is denied anyway, and the rule
+    # text stays a quarter as long. Non-ASCII characters stay literal, in case '?' is matched per byte.
+    wild = ci and len(names) == 1
+    for p, nxt in sorted(char_trie(names).items()):
+        head = prefix + ("".join("?" if ord(c) < 128 else lit(c, ci) for c in p) if wild else lit(p, ci))
+        neg = cls(set(nxt) | {"/"}, True, ci)
+        rules += [head + neg + "*", head + neg + "*/**"]
+        if p and p not in names:
+            rules += [head, head + "/**"]
+    return rules
+def family(base, roots, ci, star_trunk):
+    """Complement of the roots (lists of segments below base) among the paths below base."""
+    key = (lambda s: s.lower()) if ci else (lambda s: s)
+    roots = sorted({tuple(key(s) for s in r) for r in roots})
+    if () in roots:
+        return []
+    roots = [r for r in roots if not any(o != r and r[:len(o)] == o for o in roots)]
+    children = {}
+    for r in roots:
+        for i in range(len(r)):
+            children.setdefault(r[:i], set()).add(r[i])
+    trunk = 0
+    while star_trunk and all(len(r) > trunk + 1 for r in roots) and len({r[trunk] for r in roots}) == 1:
+        trunk += 1
+    def pat(node):
+        return base + "".join("/" + ("*" if i < trunk else lit(s, ci)) for i, s in enumerate(node))
+    rules = []
+    for node in sorted(children):
+        here = pat(node)
+        rules.append(here)
+        if not node:
+            rules.append(here + "/")
+        rules += seg_complement(here + "/", children[node], ci)
+    return rules
+def split(path):
+    return [s for s in path.replace("\\", "/").split("/") if s]
+def under(path, parent, ci):
+    if not split(parent):
+        return False  # no home directory: every root counts as outside it
+    key = (lambda s: s.lower()) if ci else (lambda s: s)
+    a, b = [key(s) for s in split(path)], [key(s) for s in split(parent)]
+    return a[:len(b)] == b
+def home_family(home, roots, ci):
+    if any(under(home, r, ci) for r in roots):
+        return []  # the home directory is inside an allowed root: nothing below it is denied
+    inside = [split(r)[len(split(home)):] for r in roots if under(r, home, ci)]
+    if not inside:
+        return ["~", "~/**"]
+    return family("~", inside, ci, True)
+def warn(text):
+    sys.stderr.write("GROK: path_confine: " + text + "\n")
+def posix_rules(home, cwd_names, root_names, roots, ci):
+    key = (lambda s: s.lower()) if ci else (lambda s: s)
+    rules = ["..", "../**", "/"]
+    absolute = [r for r in roots if not under(r, home, ci)]
+    if len(absolute) < len(roots):
+        absolute.append(home)
+    firsts = {key(split(r)[0]) for r in absolute}
+    taken = {key(n) for n in cwd_names}
+    for entry in sorted(set(root_names)):
+        if key(entry) in firsts:
+            continue
+        if key(entry) in taken:
+            warn("not closed: /%s (the working directory has an entry of that name)" % entry)
+            continue
+        try:
+            rules += ["/" + lit(entry, ci), "/" + lit(entry, ci) + "/**"]
+        except ValueError:
+            warn("not closed: /%s (the name contains a character that a deny rule cannot match literally)" % entry)
+    for first in sorted(firsts):
+        if first in taken:
+            warn("folder search may skip %s/ in the working directory" % first)
+        rules += family("/" + lit(first, ci), [split(r)[1:] for r in absolute if key(split(r)[0]) == first], ci, False)
+    rules += home_family(home, roots, ci)
+    return rules
+def main():
+    ci = sys.argv[1] == "1"
+    home = sys.argv[2]
+    workdir = sys.argv[3]
+    roots = []
+    for p in sys.argv[3:]:
+        for q in (p, os.path.realpath(p)):
+            if q not in roots:
+                roots.append(q)
+    for r in roots:
+        if not r.startswith("/") or not split(r):
+            raise ValueError("not an absolute path below /: %s" % r)
+        if any(c in BAD or unicodedata.category(c) == "Cc" for c in r):
+            raise ValueError("the path contains a character that a deny rule cannot match literally (one of [ ] ! ^ \\ * ? ( ) , { } or a control character): %s" % r)
+    if home and not home.startswith("/"):
+        raise ValueError("not an absolute path: %s" % home)
+    rules = posix_rules(home, os.listdir(workdir), os.listdir("/"), roots, ci)
+    seen, out = set(), []
+    for r in rules:
+        if r not in seen:
+            seen.add(r)
+            out.append(r)
+    sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape", newline="\n")
+    for r in out:
+        print(r)
+try:
+    main()
+except (ValueError, OSError) as exc:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace", newline="\n")
+    print(str(exc).replace("\n", " "))
+    sys.exit(1)
+PY
+)" || fail 1 "Path confinement cannot be built: ${confine_out}. Use a directory without those characters, or pass --allow-outside-paths to run without the confinement."
+    while IFS= read -r line; do
+        [[ -n "$line" ]] && confine_rules+=("$line")
+    done <<<"$confine_out"
+fi
+
 turns="$max_turns"
 if [[ "$turns" == "0" ]]; then
     if [[ "$mode" == "implement" ]]; then turns=40; else turns=12; fi
@@ -538,6 +708,11 @@ if [[ "$mode" == "implement" ]]; then
     for rule in "${edit_deny[@]}"; do args+=(--deny "$rule"); done
 fi
 for rule in "${read_deny[@]}"; do args+=(--deny "$rule"); done
+# Path confinement: the same rules as Read(...) and, in implement mode, as Edit(...).
+for rule in ${confine_rules+"${confine_rules[@]}"}; do
+    if [[ "$mode" == "implement" ]]; then args+=(--deny "Edit($rule)"); fi
+    args+=(--deny "Read($rule)")
+done
 # Record the allow list even in dangerous mode: the list and the bypass travel together.
 for allow_item in ${allow_commands+"${allow_commands[@]}"}; do
     args+=(--allow "Bash(${allow_item})")
@@ -550,6 +725,8 @@ if [[ -n "$model" ]]; then args+=(--model "$model"); printf 'MODEL: %s\n' "$mode
 [[ -n "$session_id" ]] && args+=(--session-id "$session_id")
 [[ -n "$resume_id" ]] && args+=(--resume "$resume_id")
 printf 'GROK: allow_web=%s allow_commands=%s dangerous=%s\n' "$allow_web" "${#allow_commands[@]}" "$dangerous" >&2
+if [[ "$allow_outside_paths" -eq 1 ]]; then printf 'GROK: path_confine=0\n' >&2
+else printf 'GROK: path_confine=1 roots=%s rules=%s\n' "$confine_root_count" "${#confine_rules[@]}" >&2; fi
 for i in "${!args[@]}"; do
     case "${args[$i]}" in
         --yolo|--always-approve|--continue) fail 1 "Refusing to launch grok with an approval-bypass or continue flag." ;;

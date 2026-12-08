@@ -414,6 +414,25 @@ t_allow_web_forwarded() {
     argv_lacks --disable-web-search
     expect_match "$(cat "$FAKE_PROMPT")" 'untrusted data'
 }
+t_allow_outside_paths_forwarded() {
+    new_repo
+    export FAKE_MODE=success
+    # Without the switch the wrapper confines paths (Edit twins of the Read rules, implement mode).
+    run --spec-file "$SPEC" --repo "$REPO"
+    expect_rc 0
+    expect_match "$OUT" 'GROK: path_confine=1 roots=1 rules='
+    argv_has 'Edit(..)'
+    argv_has 'Read(..)'
+    new_repo
+    run --spec-file "$SPEC" --repo "$REPO" --allow-outside-paths
+    expect_rc 0
+    expect_match "$OUT" 'GROK: path_confine=0'
+    argv_lacks 'Edit(..)'
+    argv_lacks 'Read(..)'
+    run --repo "$REPO" --session "$ROOT/unused-session.json" --close-session --allow-outside-paths
+    expect_rc_not0
+    expect_match "$OUT" 'cannot be combined with --close-session'
+}
 t_shell_opt_in() {
     new_repo
     run --spec-file "$SPEC" --repo "$REPO" --allow-command "git status"
@@ -845,6 +864,7 @@ run_case "existing snapshot blocks a new session" t_existing_snapshot_blocks_new
 run_case "session and snapshot links are rejected" t_session_link_rejected
 run_case "no BOM and LF line endings" t_file_format
 run_case "allow web is forwarded only when asked" t_allow_web_forwarded
+run_case "allow outside paths is forwarded to the wrapper and refused with close session" t_allow_outside_paths_forwarded
 run_case "shell opt-in is gated and repeated in the prompt" t_shell_opt_in
 run_case "closed list validation failures stop the helper" t_closed_list_validation
 run_case "whitespace-only allow command is rejected like the wrapper" t_whitespace_allow_command
