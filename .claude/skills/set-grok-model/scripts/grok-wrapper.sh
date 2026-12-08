@@ -536,8 +536,12 @@ def seg_complement(prefix, names, ci):
     key = (lambda s: s.lower()) if ci else (lambda s: s)
     names = {key(n) for n in names}
     rules = []
+    # With a single allowed name and case-insensitive matching, the characters before the tested position are
+    # written as '?' (one character) instead of '[Xx]' (four): every other name is denied anyway, and the rule
+    # text stays a quarter as long. Non-ASCII characters stay literal, in case '?' is matched per byte.
+    wild = ci and len(names) == 1
     for p, nxt in sorted(char_trie(names).items()):
-        head = prefix + lit(p, ci)
+        head = prefix + ("".join("?" if ord(c) < 128 else lit(c, ci) for c in p) if wild else lit(p, ci))
         neg = cls(set(nxt) | {"/"}, True, ci)
         rules += [head + neg + "*", head + neg + "*/**"]
         if p and p not in names:

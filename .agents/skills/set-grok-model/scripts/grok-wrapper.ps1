@@ -298,8 +298,16 @@ function New-PathConfineSegRules([string]$Prefix, $Names, [bool]$Ci) {
     $keys = [string[]]@($trie.Keys)
     [Array]::Sort($keys, [StringComparer]::Ordinal)
     $rules = New-Object Collections.Generic.List[string]
+    # With a single allowed name and case-insensitive matching, the characters before the tested position are
+    # written as '?' (one character) instead of '[Xx]' (four): every other name is denied anyway, and the rule
+    # text stays a quarter as long. Non-ASCII characters stay literal, in case '?' is matched per byte.
+    $wild = $Ci -and $nameSet.Count -eq 1
     foreach ($p in $keys) {
-        $head = $Prefix + (New-PathConfineLit $p $Ci)
+        if ($wild) {
+            $headText = ''
+            foreach ($c in (Get-PathConfineChars $p)) { $headText += $(if ($c.Length -eq 1 -and [int]$c[0] -lt 128) { '?' } else { New-PathConfineLit $c $Ci }) }
+        } else { $headText = New-PathConfineLit $p $Ci }
+        $head = $Prefix + $headText
         $neg = New-PathConfineClass (@($trie[$p]) + '/') $true $Ci
         $rules.Add($head + $neg + '*'); $rules.Add($head + $neg + '*/**')
         if ($p.Length -gt 0 -and -not $nameSet.Contains($p)) { $rules.Add($head); $rules.Add($head + '/**') }

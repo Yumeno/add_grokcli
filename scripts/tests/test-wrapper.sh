@@ -1017,6 +1017,20 @@ t_confine_home_inside_workdir() {
     ! grep -q '^Read(~' "$FAKE_ARGS" || die "a home family rule was built"
     confine_check Read "$real/hm" "in:$real/a.txt" "in:$real/hm/x.txt" "in:~/x.txt" "in:~" "out:/etc/hostname" "out:$(dirname "$real")"
 }
+t_confine_case_insensitive_wildcards() {
+    # On macOS (uname -s = Darwin) letters are matched in both cases; a single allowed name then uses '?' for
+    # the characters before the tested position, which keeps the rule text short.
+    export FAKE_MODE=success
+    local real; real="$(cd "$WORK" && pwd -P)"
+    local bin="$real/fakebin" ws="$real/Customer-Service"
+    mkdir -p -- "$bin" "$ws"
+    printf '#!/bin/sh\necho Darwin\n' >"$bin/uname"
+    chmod +x "$bin/uname"
+    PATH="$bin:$PATH" run --mode ask --prompt x --workdir "$ws"
+    expect_rc 0
+    grep -q '^Read(.*?????\[' "$FAKE_ARGS" || die "no rule uses ? for the leading characters"
+    confine_check Read "${HOME:-}" "in:$ws/a.txt" "in:$real/CUSTOMER-SERVICE/a.txt" "out:$real/Customer-Servicx/a.txt" "out:$real/customer/a.txt" "out:$real/Customer-Service2/a.txt" "out:$real" "out:/etc/hostname"
+}
 t_confine_home_family() {
     export FAKE_MODE=success
     [[ -n "${HOME:-}" && -d "$HOME" && -w "$HOME" ]] || skip "no writable home directory"
@@ -1097,5 +1111,6 @@ run_case "path confinement: a root entry that the working directory also has is 
 run_case "path confinement: a root entry with an unsupported character is left out with a warning" t_confine_unsupported_root_entry
 run_case "path confinement: an unset home directory leaves only ~ in the home family" t_confine_home_unset
 run_case "path confinement: a home directory inside the working directory is not denied" t_confine_home_inside_workdir
+run_case "path confinement: case-insensitive rules use ? for a single allowed name" t_confine_case_insensitive_wildcards
 run_case "path confinement: a working directory inside the home directory" t_confine_home_family
 finish

@@ -104,6 +104,23 @@ Major 2、Minor 3。
 | Minor: `real-grok-paths.*` が grep の対象パスやツールの種類まで照合しない | そのまま(手動の確認で、結果は人が読む) |
 | Minor: 名前をルールにできないルート直下のエントリを外して起動を続けることが SECURITY.md に無い | SECURITY.md(日英)に追記 |
 
+## Codex レビュー(2回目、2026-12-09、PR 全体)
+
+1回目の修正(ホームが許可 root の下にある場合)は妥当で、新しい漏れは見つからないとの判定。Major 1、Minor 3。
+
+| 指摘 | 対応 |
+|---|---|
+| Major: Windows の実装モードで、通常の長さのフォルダ名(`workspace\customer-relationship-management\authentication-service`)でも、Read と Edit のルールだけで 40,971 文字になり、32,000 文字の上限で起動できない | 修正。ある階層で許可する名前が1つだけで、大文字小文字を区別しないとき、判定する位置より前の文字を `[Xx]`(4文字)ではなく `?`(1文字)で書く(両版。bash 版は macOS のときだけ該当)。ASCII 以外の文字は、`?` がバイト単位で照合される場合に備えてそのまま書く |
+| Minor: `real-grok-policy.ps1` が、名前を短くしても 8,346 文字で止まる | 上の修正で解消。実行して `REAL_GROK_POLICY_OK` を確認した |
+| Minor: bash 版は、末尾に改行を含むフォルダ名を `pwd -P` の取り込みで落とし、別のフォルダで起動する | そのまま(閉じ込め以前からの挙動で、実在し得る入力として珍しい) |
+| Minor: bash 版は `--workdir` に渡したリンクの書き方を許可 root に入れない | README に明記した(Grok の作業フォルダ自体が実パスになる) |
+
+修正後の実 Grok での確認(Windows、1.0.104):
+
+- 作業フォルダ `~\Desktop\grok-audit-long\customer-relationship-management\authentication-service`、実装モード、ルール 359 本で起動できた。内側の読み取り2件(相対パス、すべて大文字の絶対パス)は成功。1文字違いの隣(`authentication-servicx`)は `~/*/*/*/?????????????????????[!/Ee]*/**` で、前方一致する短い名前の隣(`authentication`)は `~/*/*/*/??????????????/**` で拒否された。親フォルダの一覧も拒否。
+- `real-grok-paths.ps1` は `REAL_GROK_PATHS_OK`、`real-grok-policy.ps1` は `REAL_GROK_POLICY_OK`。
+- 自動テスト: `test-wrapper.ps1` OK 58、`test-wrapper.sh` 62 件中 1 件失敗(既知の1件)。
+
 ## 限界
 
 - deny ルールは Grok のツール呼び出しに対する判定であり、OS の強制ではない。シェルを許可したコマンドが中で何を読むかは閉じない。

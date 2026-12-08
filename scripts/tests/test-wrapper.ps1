@@ -916,6 +916,20 @@ Bash(git[! ]*)
         if (@($rules | Where-Object { $_.StartsWith("~") }).Count -ne 0) { throw "a home family rule was built" }
         Assert-Confine $rules @("$PubWork\a.txt", "$inner\x.txt", "~/x.txt", "~") @((Split-Path $PubWork -Parent), "D:\x.txt", "C:\Windows\win.ini") $inner
     }
+    Case "path confinement: long folder names stay short enough for implement mode" {
+        $env:FAKE_MODE = "success"
+        $base = Join-Path $PubRoot "clients"
+        $ws = Join-Path $base "auth-svc"
+        New-Item -ItemType Directory -Path $ws -Force | Out-Null
+        $result = Run-Confined @("-Mode", "ask", "-Prompt", "x", "-WorkDir", $ws)
+        if ($result.Code -ne 0) { throw $result.Text }
+        $rules = Get-ConfineRules (Argv) "Read"
+        $chars = 0; foreach ($r in $rules) { $chars += $r.Length + 16 }   # 16: --deny, Read(), quotes and spaces
+        # Implement mode passes every rule twice (Read and Edit); the limit for grok.exe is 32000 characters.
+        if (2 * $chars -gt 16000) { throw "the rules are $chars characters for Read alone" }
+        if (@($rules | Where-Object { $_ -match '\?\?\?\?\[' }).Count -eq 0) { throw "no rule uses ? for the leading characters" }
+        Assert-Confine $rules @("$ws\a.txt", ($ws.ToUpperInvariant() + "\A.TXT")) @("$base\auth-svx\a.txt", "$base\auth\a.txt", "$base\auth-svc2\a.txt", $base, "D:\x.txt") $HomeDir
+    }
     Case "path confinement: the command line limit message mentions the confinement" {
         $env:FAKE_MODE = "success"
         Remove-Item -LiteralPath $env:FAKE_ARGS -Force -ErrorAction SilentlyContinue
