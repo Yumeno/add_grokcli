@@ -87,6 +87,16 @@ Critical なし、Major 2、Minor 3。`.env` と `.env.*` の表記は実装と�
 | Minor: README の編集の deny の説明に `.env*` が残っていた | `.env` と `.env.*` に直した |
 | Minor: 差分の採取と前後比較の `git diff` が、設定された外部の差分プログラムを起動し得る | `--no-ext-diff --no-textconv` を付ける手順にした |
 
+## Codex レビュー(3回目)
+
+Critical なし、Major 2、Minor 1。2回目の対応は SKILL.md と README で一致し、同梱ドキュメントとも整合するとの判定。
+
+| 指摘 | 対応 |
+|---|---|
+| Major: 差分に出ない通常のソースファイルに直接書かれた認証情報は、ファイル名の点検と差分の確認を通っても Grok が読める | 手順に追加。リポジトリ全体を既知の形で検索する。網羅的ではないことをユーザーに伝える |
+| Major: `grok inspect` を wrapper と別の環境(Windows と WSL など)で実行しても確認を通過できる | 手順に追加。wrapper と同じ環境、同じ `grok` で実行し、できなければ止まる |
+| Minor: 前後比較の `git diff` で、Git LFS がローカルのキャッシュ(`.git/lfs/objects`)を書き得る | そのまま(`.git/` 内の変化は検出できない、という既記載の限界に含まれる) |
+
 ## 未測定
 
 - `grok inspect` の出力の形と、そこに plugin や組織配布の hooks が出ること(同梱ドキュメントの記述による)。
