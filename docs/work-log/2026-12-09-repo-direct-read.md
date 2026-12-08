@@ -97,6 +97,10 @@ Critical なし、Major 2、Minor 1。2回目の対応は SKILL.md と README �
 | Major: `grok inspect` を wrapper と別の環境(Windows と WSL など)で実行しても確認を通過できる | 手順に追加。wrapper と同じ環境、同じ `grok` で実行し、できなければ止まる |
 | Minor: 前後比較の `git diff` で、Git LFS がローカルのキャッシュ(`.git/lfs/objects`)を書き得る | そのまま(`.git/` 内の変化は検出できない、という既記載の限界に含まれる) |
 
+## Codex レビュー(4回目、3回目の修正分だけ)
+
+Critical と Major は無し。Minor 1件(README に、`grok inspect` を実行できないときに止まる条件が無い)は README に追記した。
+
 ## 未測定
 
 - `grok inspect` の出力の形と、そこに plugin や組織配布の hooks が出ること(同梱ドキュメントの記述による)。
