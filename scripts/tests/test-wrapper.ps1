@@ -25,6 +25,15 @@ $env:FAKE_CWD = Join-Path $Root "cwd.txt"
 $env:FAKE_ENV = Join-Path $Root "env.txt"
 $passed = 0
 $failed = 0
+$skipped = 0
+$skippedParts = 0
+$script:caseSkipped = $false
+# A check that needs a writable directory outside the home directory is skipped when there is none.
+# Skip-Case: the whole case was not run; Case does not count it as PASS. Skip-Part: other checks of the case ran, the case is
+# counted as PASS, and the SKIP line says which check did not run.
+$HaveOutsideDir = ($PubRoot -ne $Root)
+function Skip-Case([string]$Name, [string]$Reason) { $script:skipped++; $script:caseSkipped = $true; Write-Host "SKIP $Name`: $Reason" }
+function Skip-Part([string]$Name, [string]$Reason) { $script:skippedParts++; Write-Host "SKIP (part of a case that ran) $Name`: $Reason" }
 function Quote-Cmd([string]$Value) {
     if ($null -eq $Value) { return '""' }
     return '"' + ($Value -replace '"', '\"') + '"'
@@ -46,7 +55,8 @@ function Run([string[]]$Arguments) {
     return @{ Code = $process.ExitCode; Text = ($stdout + "`n" + $stderr); Stdout = $stdout; Stderr = $stderr }
 }
 function Case([string]$Name, [scriptblock]$Body) {
-    try { & $Body; $script:passed++; Write-Host "PASS $Name" }
+    $script:caseSkipped = $false
+    try { & $Body; if (-not $script:caseSkipped) { $script:passed++; Write-Host "PASS $Name" } }
     catch { $script:failed++; Write-Host "FAIL $Name -- $_" }
 }
 function Argv { return @(Get-Content -LiteralPath $env:FAKE_ARGS -Encoding UTF8) }
@@ -297,7 +307,8 @@ try {
         $argv = Argv
         foreach ($rule in ($readRules + $editRules)) { if ($argv -notcontains $rule) { throw "implement missing $rule" } }
         if ($argv -notcontains "Bash") { throw "--deny Bash lost" }
-        $denyCount = @($argv | Where-Object { $_ -eq "--deny" }).Count
+        # Run adds -AllowOutsidePaths: the Edit confinement rules are the only extra rules in implement mode.
+        $denyCount = @($argv | Where-Object { $_ -eq "--deny" }).Count - (Get-ConfineRules $argv "Edit").Count
         if ($denyCount -ne (1 + $readRules.Count + $editRules.Count)) { throw "unexpected --deny count: $denyCount" }
     }
     Case "parenthesized workdir through cmd dispatch" {
@@ -498,7 +509,7 @@ try {
         $result = Run @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $Work)
         if ($result.Code -ne 0) { throw $result.Text }
         $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
-        if ($prompt -notmatch 'Shell commands are unavailable\. Change files only with file tools\. Do not commit, push, add dependencies, or generate images\.') { throw "implement sentence changed: $prompt" }
+        if ($prompt -notmatch 'Shell commands are unavailable\. Change files only with file tools\. Do not commit or push, do not generate images, and do not add dependencies unless the request explicitly asks for them\.') { throw "implement sentence changed: $prompt" }
         $result = Run @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $Work, "-AllowMedia")
         if ($result.Code -ne 0) { throw $result.Text }
         $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
@@ -534,6 +545,8 @@ try {
         $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
         if ($prompt -notmatch 'matches one of them exactly \(ignoring leading whitespace\) is allowed by policy') { throw "exact-match sentence missing" }
         if ($prompt -match 'prefix') { throw "prompt still mentions prefixes" }
+        if ($prompt -match 'Change files only with file tools') { throw "file-tool-only sentence remained with a shell opt-in: $prompt" }
+        if ($prompt -notmatch 'Do not commit or push, do not generate images, and do not add dependencies unless the request explicitly asks for them\.') { throw "commit sentence missing with a shell opt-in: $prompt" }
         $expected = @('Bash([!g]*)', 'Bash(g[!i]*)', 'Bash([g])', 'Bash(gi[!t]*)', 'Bash(g[i])', 'Bash(git[! ]*)', 'Bash(gi[t])', 'Bash(git [!s]*)', 'Bash(git[ ])',
             'Bash(git s[!t]*)', 'Bash(git [s])', 'Bash(git st[!a]*)', 'Bash(git s[t])', 'Bash(git sta[!t]*)', 'Bash(git st[a])', 'Bash(git stat[!u]*)', 'Bash(git sta[t])',
             'Bash(git statu[!s]*)', 'Bash(git stat[u])', 'Bash(git status?*)')
@@ -701,8 +714,10 @@ Bash(git[! ]*)
         $result = Run-WithKey @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $Work, "-DangerouslySkipPermissions")
         if ($result.Code -ne 0) { throw $result.Text }
         if ((Deny-BashRules (Argv)).Count -ne 0) { throw "dangerous without commands got deny rules" }
+        if ((Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8) -match 'Change files only with file tools') { throw "file-tool-only sentence remained with dangerous opt-in" }
         $result = Run @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $Work)
         if ($result.Code -ne 0) { throw $result.Text }
+        if ((Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8) -notmatch 'Shell commands are unavailable\. Change files only with file tools\. Do not commit') { throw "no opt-in sentence changed" }
         if ((Deny-BashRules (Argv)).Count -ne 0) { throw "no-command run got Bash() deny rules" }
         if (-not (Has-DenyBash (Argv))) { throw "--deny Bash missing without commands" }
     }
@@ -793,7 +808,11 @@ Bash(git[! ]*)
     Case "path confinement: a working directory outside the home directory, implement mode has an Edit twin for every rule" {
         $env:FAKE_MODE = "success"
         $outsideRoot = $PubRoot
-        if ($PubRoot -eq $Root) { Write-Host "  (skipped: no writable directory outside the home directory)"; return }
+        if (-not $HaveOutsideDir) {
+            # Inside the home directory the Read and Edit rules together do not fit the 8000 character command line of the fake grok.
+            Skip-Case "path confinement: implement mode Edit twins" "no writable directory outside the home directory (the rules do not fit the fake grok's command line)"
+            return
+        }
         try {
             $ws = $PubWork
             $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $ws)
@@ -831,17 +850,204 @@ Bash(git[! ]*)
         Assert-Confine $rules @($staged, (Join-Path $mediaDir "manifest.json"), "$PubWork\a.txt") @("$other\media-001.png", (Split-Path $mediaDir -Parent), "D:\x.png", "$HomeDir\x.png") $HomeDir
         if ($result.Text -notmatch 'GROK: path_confine=1 roots=2 rules=\d+') { throw "roots count: $($result.Text)" }
     }
-    Case "path confinement: -AllowOutsidePaths adds no rule" {
+    Case "path confinement: -AllowOutsidePaths adds no rule in ask mode" {
         $env:FAKE_MODE = "success"
-        foreach ($mode in @("ask", "implement")) {
-            $result = Run-Confined @("-Mode", $mode, "-Prompt", "x", "-WorkDir", $Work, "-AllowOutsidePaths")
+        $result = Run-Confined @("-Mode", "ask", "-Prompt", "x", "-WorkDir", $Work, "-AllowOutsidePaths")
+        if ($result.Code -ne 0) { throw $result.Text }
+        $argv = Argv
+        if ((Get-ConfineRules $argv "Read").Count -ne 0 -or (Get-ConfineRules $argv "Edit").Count -ne 0) { throw "ask carries confinement rules" }
+        if ($result.Text -notmatch 'GROK: path_confine=0' -or $result.Text -match 'path_confine=1' -or $result.Text -match 'edit_confine') { throw "status: $($result.Text)" }
+        $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+        if ($prompt -match 'denied by policy, so do not retry it') { throw "ask preamble still has the confinement sentence" }
+        if (@($argv | Where-Object { $_ -eq "--deny" }).Count -ne $StdReadRules.Count) { throw "ask deny count changed" }
+    }
+    Case "path confinement: -AllowOutsidePaths in implement mode opens reading and keeps editing closed" {
+        $env:FAKE_MODE = "success"
+        $ws = $PubWork
+        $withoutSwitch = $null
+        if ($HaveOutsideDir) {
+            $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $ws)
             if ($result.Code -ne 0) { throw $result.Text }
-            $argv = Argv
-            if ((Get-ConfineRules $argv "Read").Count -ne 0 -or (Get-ConfineRules $argv "Edit").Count -ne 0) { throw "$mode carries confinement rules" }
-            if ($result.Text -notmatch 'GROK: path_confine=0' -or $result.Text -match 'path_confine=1') { throw "status: $($result.Text)" }
+            $withoutSwitch = Get-ConfineRules (Argv) "Edit"
+        }
+        $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $ws, "-AllowOutsidePaths")
+        if ($result.Code -ne 0) { throw $result.Text }
+        if (-not $HaveOutsideDir -and $result.Text -match 'edit confinement not built') {
+            Skip-Case "path confinement: -AllowOutsidePaths implement mode, Edit rules" "no writable directory outside the home directory (the Edit rules do not fit the fake grok's command line)"
+            return
+        }
+        $argv = Argv
+        if ((Get-ConfineRules $argv "Read").Count -ne 0) { throw "implement with the switch still carries Read confinement rules" }
+        $edit = Get-ConfineRules $argv "Edit"
+        if ($edit.Count -lt 20) { throw "too few Edit rules: $($edit.Count)" }
+        if ($withoutSwitch -and (($edit | Sort-Object) -join "`n") -cne (($withoutSwitch | Sort-Object) -join "`n")) { throw "the Edit rules differ from the ones without the switch" }
+        if ($argv -contains 'Read(..)') { throw "Read(..) was passed" }
+        if ($argv -notcontains 'Read(**/.env)') { throw "the fixed Read deny rules are gone" }
+        if ($HaveOutsideDir) {
+            $homeOut = @("$HomeDir\x.txt", $HomeDir, "C:\Windows\win.ini", $env:PUBLIC, "$PubRoot\x.txt", $PubRoot, ($ws + "x\a.txt")) + $WinOutside
+            Assert-Confine $edit @($ws, "$ws\a.txt", "$ws\sub\b.txt") $homeOut $HomeDir
+        } else {
+            Skip-Part "path confinement: -AllowOutsidePaths implement, rule semantics" "no writable directory outside the home directory (the rule semantics were not checked)"
+        }
+        if ($result.Text -notmatch "GROK: path_confine=0 edit_confine=1 roots=1 rules=$($edit.Count)\b" -or $result.Text -match 'path_confine=1') { throw "status line: $($result.Text)" }
+        $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+        if ($prompt -notmatch 'Editing anything outside the working directory is denied by policy, so do not retry it\.') { throw "edit-only sentence missing: $prompt" }
+        if ($prompt -match 'Reading or editing' -or $prompt -match 'Reading anything') { throw "preamble still mentions reading: $prompt" }
+    }
+    Case "path confinement: -AllowOutsidePaths in implement mode runs without Edit rules when they cannot be built" {
+        $env:FAKE_MODE = "success"
+        $bad = Join-Path $Root "dir(x)"
+        New-Item -ItemType Directory -Path $bad -Force | Out-Null
+        $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $bad, "-AllowOutsidePaths")
+        if ($result.Code -ne 0) { throw $result.Text }
+        if ($result.Text -notmatch 'GROK: path_confine: edit confinement not built, running without it: .*cannot match literally') { throw "warning missing: $($result.Text)" }
+        if ($result.Text -notmatch 'GROK: path_confine=0' -or $result.Text -match 'edit_confine' -or $result.Text -match 'path_confine=1') { throw "status: $($result.Text)" }
+        $argv = Argv
+        if ((Get-ConfineRules $argv "Read").Count -ne 0 -or (Get-ConfineRules $argv "Edit").Count -ne 0) { throw "confinement rules were passed" }
+        $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+        if ($prompt -match 'denied by policy, so do not retry it') { throw "the preamble claims a confinement that is not there" }
+        $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $bad)
+        if ($result.Code -ne 1 -or $result.Text -notmatch 'Path confinement cannot be built') { throw "without the switch it must still be refused: $($result.Text)" }
+    }
+    Case "path confinement: -AllowOutsidePaths in implement mode drops the Edit rules when they do not fit the command line" {
+        $env:FAKE_MODE = "success"
+        $long = Join-Path $Root ("long-" + ("abcdefghij" * 6))
+        New-Item -ItemType Directory -Path $long -Force | Out-Null
+        # Without the switch the same directory is refused: the rules (Read and Edit) are over the cmd.exe limit of the fake grok.
+        $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $long)
+        if ($result.Code -ne 1 -or $result.Text -notmatch 'over the limit of 8000' -or $result.Text -notmatch 'with it, reading is not confined') { throw "without the switch it must fail with the hint: $($result.Code) $($result.Text)" }
+        Remove-Item -LiteralPath $env:FAKE_ARGS -Force -ErrorAction SilentlyContinue
+        $result = Run-Confined @("-Mode", "implement", "-Prompt", "REQUEST-BODY-MARKER-4242", "-WorkDir", $long, "-AllowOutsidePaths")
+        if ($result.Code -ne 0) { throw $result.Text }
+        if ($result.Text -notmatch 'GROK: path_confine: edit confinement not built, running without it: the command line would be \d+ characters with it, over the limit of 8000') { throw "warning missing: $($result.Text)" }
+        if ($result.Text -notmatch 'GROK: path_confine=0\r?\n' -or $result.Text -match 'edit_confine' -or $result.Text -match 'path_confine=1') { throw "status: $($result.Text)" }
+        $argv = Argv
+        if ((Get-ConfineRules $argv "Read").Count -ne 0 -or (Get-ConfineRules $argv "Edit").Count -ne 0) { throw "confinement rules were passed" }
+        if ($argv -contains 'Edit(..)') { throw "Edit(..) was passed" }
+        $rewritten = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+        if ($rewritten -notmatch '(?m)^## Request\r?$' -or $rewritten -notmatch 'REQUEST-BODY-MARKER-4242') { throw "the request was lost when the prompt file was rewritten: $rewritten" }
+        foreach ($fixed in @('Read(**/.env)', 'Edit(**/.env)', 'Edit(**/.git/**)', 'Read(**/.ssh/**)', 'Read(**/.git/**)', 'Edit(**/.grok/**)')) {
+            if ($argv -notcontains $fixed) { throw "the fixed deny rule $fixed is gone after the fallback" }
+        }
+        $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+        if ($prompt -match 'denied by policy, so do not retry it') { throw "the preamble claims a confinement that was dropped: $prompt" }
+    }
+    Case "path confinement: the media sentence follows the confinement sentence only with -AllowMedia in implement mode" {
+        $env:FAKE_MODE = "success"
+        $mediaSentence = 'A file generated in this run by an image or video tool may still be passed to another image or video tool by the path the tool returned\.'
+        # The edit-only sentence (reading open, editing closed), with and without media. A directory outside the home directory keeps the rules short.
+        if ($HaveOutsideDir) {
+            $ws = $PubWork
+            $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $ws, "-AllowOutsidePaths", "-AllowMedia")
+            if ($result.Code -ne 0) { throw $result.Text }
             $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
-            if ($prompt -match 'denied by policy, so do not retry it') { throw "$mode preamble still has the confinement sentence" }
-            if (@($argv | Where-Object { $_ -eq "--deny" }).Count -ne $(if ($mode -eq "ask") { $StdReadRules.Count } else { 1 + $StdReadRules.Count + $StdEditRules.Count })) { throw "$mode deny count changed" }
+            if ($prompt -notmatch ("Editing anything outside the working directory is denied by policy, so do not retry it\. " + $mediaSentence)) { throw "media sentence missing or not on the same line: $prompt" }
+            $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $ws, "-AllowOutsidePaths")
+            if ($result.Code -ne 0) { throw $result.Text }
+            $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+            if ($prompt -notmatch 'Editing anything outside the working directory is denied by policy, so do not retry it\.' -or $prompt -match 'may still be passed') { throw "media sentence without -AllowMedia: $prompt" }
+        } else {
+            Skip-Part "media sentence after the edit-only confinement sentence" "no writable directory outside the home directory (the rules do not fit the fake grok's command line)"
+        }
+        # Ask mode with the switch has no confinement sentence, so no media sentence either (-AllowMedia is refused in ask mode).
+        $result = Run-Confined @("-Mode", "ask", "-Prompt", "x", "-WorkDir", $Work, "-AllowOutsidePaths")
+        if ($result.Code -ne 0) { throw $result.Text }
+        $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+        if ($prompt -match 'may still be passed') { throw "media sentence in ask mode: $prompt" }
+        # The Edit rules do not fit: the confinement sentence and the media sentence are both removed from the prompt.
+        $long = Join-Path $Root ("long3-" + ("abcdefghij" * 6))
+        New-Item -ItemType Directory -Path $long -Force | Out-Null
+        $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $long, "-AllowOutsidePaths", "-AllowMedia")
+        if ($result.Code -ne 0 -or $result.Text -notmatch 'edit confinement not built') { throw "the length fallback did not apply: $($result.Text)" }
+        $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+        if ($prompt -match 'may still be passed' -or $prompt -match 'denied by policy, so do not retry it') { throw "sentences stayed after the fallback: $prompt" }
+    }
+    Case "path confinement: when the command line is still too long without the Edit rules, there is no warning and no start" {
+        $env:FAKE_MODE = "success"
+        $long = Join-Path $Root ("long2-" + ("abcdefghij" * 6))
+        New-Item -ItemType Directory -Path $long -Force | Out-Null
+        Remove-Item -LiteralPath $env:FAKE_ARGS -Force -ErrorAction SilentlyContinue
+        $env:GROK_ALLOW_DANGEROUS = "1"
+        try {
+            $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $long, "-AllowOutsidePaths", "-AllowCommand", ("git " + ("abcdefghij" * 7)))
+        } finally { Remove-Item Env:GROK_ALLOW_DANGEROUS -ErrorAction SilentlyContinue }
+        if ($result.Code -ne 1 -or $result.Text -notmatch 'over the limit of 8000') { throw "expected the length failure: $($result.Code) $($result.Text)" }
+        if ($result.Text -match 'running without it' -or $result.Text -match 'GROK: path_confine') { throw "the warning or a status line was printed although the run did not start: $($result.Text)" }
+        if (Test-Path -LiteralPath $env:FAKE_ARGS) { throw "grok was started" }
+    }
+    Case "path confinement: an unbuildable working directory with -AllowOutsidePaths and a command line that is still too long: no warning and no start" {
+        $env:FAKE_MODE = "success"
+        $bad = Join-Path $Root "dir(x)"
+        New-Item -ItemType Directory -Path $bad -Force | Out-Null
+        Remove-Item -LiteralPath $env:FAKE_ARGS -Force -ErrorAction SilentlyContinue
+        $env:GROK_ALLOW_DANGEROUS = "1"
+        try {
+            $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $bad, "-AllowOutsidePaths", "-AllowCommand", ("git " + ("abcdefghij" * 7)))
+        } finally { Remove-Item Env:GROK_ALLOW_DANGEROUS -ErrorAction SilentlyContinue }
+        if ($result.Code -ne 1 -or $result.Text -notmatch 'over the limit of 8000') { throw "expected the length failure: $($result.Code) $($result.Text)" }
+        if ($result.Text -match 'running without it' -or $result.Text -match 'GROK: path_confine') { throw "the warning or a status line was printed although the run did not start: $($result.Text)" }
+        if (Test-Path -LiteralPath $env:FAKE_ARGS) { throw "grok was started" }
+    }
+    Case "allow list: the sentence after the last command starts on a new line in every path" {
+        $env:FAKE_MODE = "success"
+        $env:GROK_ALLOW_DANGEROUS = "1"
+        try {
+            foreach ($combo in @(@("implement", @()), @("implement", @("-AllowMedia")), @("ask", @()), @("implement", @("-AllowWeb")), @("implement", @("-AllowMedia", "-AllowWeb")), @("ask", @("-AllowWeb")))) {
+                $cmdFile = Join-Path $Root "allow.txt"
+                [IO.File]::WriteAllText($cmdFile, "git status`nnpm test`n", (New-Object Text.UTF8Encoding($false)))
+                $runArgs = @("-Mode", $combo[0], "-Prompt", "x", "-WorkDir", $Work, "-AllowCommandFile", $cmdFile) + $combo[1]
+                $result = Run $runArgs
+                if ($result.Code -ne 0) { throw "$($combo -join ' '): $($result.Text)" }
+                $lines = @(Get-Content -LiteralPath $env:FAKE_PROMPT -Encoding UTF8)
+                $at = [array]::IndexOf($lines, "- npm test")
+                if ($at -lt 0) { throw "$($combo -join ' '): the last command is not alone on its line: $($lines -join '|')" }
+                if ($lines -notcontains "- git status" -or $at -lt 1 -or $lines[$at - 1] -ne "- git status") { throw "$($combo -join ' '): '- git status' is not alone on the line before '- npm test': $($lines -join '|')" }
+                if ($lines | Where-Object { $_ -like "- git status*" -and $_ -ne "- git status" }) { throw "$($combo -join ' '): a command line has text after it" }
+                if ($at + 1 -ge $lines.Count -or $lines[$at + 1] -notmatch '^\S') { throw "$($combo -join ' '): the line after the list is missing or starts with a space: $($lines -join '|')" }
+            }
+        } finally { Remove-Item Env:GROK_ALLOW_DANGEROUS -ErrorAction SilentlyContinue }
+    }
+    Case "path confinement: the edit-only sentence has no attachment parenthetical; the other two keep it" {
+        $env:FAKE_MODE = "success"
+        $png = Join-Path $Root "att2.png"
+        [IO.File]::WriteAllBytes($png, [byte[]](0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+        $previousTemp = $env:TEMP
+        try {
+            $env:TEMP = $PubRoot
+            if ($HaveOutsideDir) {
+                $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $PubWork, "-AllowOutsidePaths", "-Attachment", $png)
+                if ($result.Code -ne 0) { throw $result.Text }
+                $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+                if ($prompt -notmatch 'Editing anything outside the working directory is denied by policy, so do not retry it\.' -or $prompt -match 'other than the media attachment paths') { throw "edit-only sentence: $prompt" }
+            } else {
+                Skip-Part "edit-only sentence with an attachment" "no writable directory outside the home directory (the rules do not fit the fake grok's command line)"
+            }
+            $result = Run-Confined @("-Mode", "ask", "-Prompt", "x", "-WorkDir", $PubWork, "-Attachment", $png)
+            if ($result.Code -ne 0) { throw $result.Text }
+            $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+            if ($prompt -notmatch 'Reading anything outside the working directory \(other than the media attachment paths listed below\) is denied by policy, so do not retry it\.') { throw "ask sentence changed: $prompt" }
+        } finally { $env:TEMP = $previousTemp }
+    }
+    Case "the request and the context are never touched by the confinement sentence" {
+        $env:FAKE_MODE = "success"
+        $lure = "before`n" + [string][char]1 + "CONFINE" + [string][char]1 + "`nafter"
+        $ctx = Join-Path $Root "lure-context.txt"
+        [IO.File]::WriteAllText($ctx, $lure, (New-Object Text.UTF8Encoding($false)))
+        $combos = @(
+            @{ Args = @("-Mode", "ask", "-AllowOutsidePaths"); Work = $Work },
+            @{ Args = @("-Mode", "ask"); Work = $Work },
+            @{ Args = @("-Mode", "implement", "-AllowOutsidePaths"); Work = $PubWork },
+            @{ Args = @("-Mode", "implement"); Work = $PubWork }
+        )
+        foreach ($combo in $combos) {
+            $isImplementConfined = ($combo.Args -contains "implement")
+            if ($isImplementConfined -and -not $HaveOutsideDir) { Skip-Part "lure check, $($combo.Args -join ' ')" "no writable directory outside the home directory"; continue }
+            $result = Run-Confined (@("-Prompt", $lure, "-ContextFile", $ctx, "-WorkDir", $combo.Work) + $combo.Args)
+            if ($result.Code -ne 0) { throw "$($combo.Args -join ' '): $($result.Text)" }
+            $prompt = (Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8) -replace "`r`n", "`n"
+            $first = $prompt.IndexOf($lure, [StringComparison]::Ordinal)
+            if ($first -lt 0) { throw "$($combo.Args -join ' '): the request lost its text: $prompt" }
+            if ($prompt.IndexOf($lure, $first + 1, [StringComparison]::Ordinal) -lt 0) { throw "$($combo.Args -join ' '): the context lost its text: $prompt" }
         }
     }
     Case "path confinement: a working directory with an unsupported character is refused before grok starts" {
@@ -966,6 +1172,7 @@ Bash(git[! ]*)
     Remove-Item Env:GROK_WRAPPER_MODEL -ErrorAction SilentlyContinue
     Remove-Item Env:FAKE_MODE -ErrorAction SilentlyContinue
     Remove-Item Env:FAKE_STOP -ErrorAction SilentlyContinue
+    if ($skipped -or $skippedParts) { Write-Host "SKIPPED $skipped case(s) (not counted in OK) and $skippedParts check(s) inside cases that ran (those cases are counted in OK)" }
     if ($failed) { Write-Host "FAILED $failed / $($passed + $failed)"; exit 1 }
     Write-Host "OK $passed"
 }

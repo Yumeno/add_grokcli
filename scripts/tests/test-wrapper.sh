@@ -151,7 +151,8 @@ t_deny_rules() {
     expect_rc 0
     for rule in "${READ_RULES[@]}" "${EDIT_RULES[@]}"; do argv_has "$rule"; done
     argv_has Bash
-    local count; count="$(grep -Fxc -- --deny "$FAKE_ARGS")"
+    # --allow-outside-paths in implement mode keeps the Edit confinement rules: they are the only extra rules.
+    local count; count="$(( $(grep -Fxc -- --deny "$FAKE_ARGS") - $(confine_count Edit) ))"
     [[ "$count" -eq $((1 + ${#READ_RULES[@]} + ${#EDIT_RULES[@]})) ]] || die "unexpected --deny count: $count"
 }
 t_parenthesized_workdir() {
@@ -218,6 +219,7 @@ ls "$dir" > "$SNOOP_LS"
 cp "$dir/manifest.json" "$SNOOP_MANIFEST"
 exec bash "$REAL_FAKE" "$@"
 SNOOP
+    chmod +x "$ROOT/snoop.sh"
     export SNOOP_LS="$ROOT/snoop-ls.txt" SNOOP_MANIFEST="$ROOT/snoop-manifest.json" REAL_FAKE="$here/fake-grok.sh"
     export GROK_BIN="$ROOT/snoop.sh"
     run --prompt inspect --workdir "$WORK" --attachment-list "$ROOT/list.txt"
@@ -461,10 +463,29 @@ t_default_identity() {
     expect_match "$OUT" 'GROK: allow_web=0 allow_commands=0 dangerous=0'
     run --mode implement --prompt x --workdir "$WORK"
     expect_rc 0
-    expect_match "$(prompt_text)" 'Shell commands are unavailable\. Change files only with file tools\. Do not commit, push, add dependencies, or generate images\.'
+    expect_match "$(prompt_text)" 'Shell commands are unavailable\. Change files only with file tools\. Do not commit or push, do not generate images, and do not add dependencies unless the request explicitly asks for them\.'
     run --mode implement --prompt x --workdir "$WORK" --allow-media
     expect_rc 0
     expect_match "$(prompt_text)" 'Image and video tools are available\. Shell commands remain unavailable\. Do not commit or push\.'
+}
+t_allow_list_line_break() {
+    export FAKE_MODE=success GROK_ALLOW_DANGEROUS=1
+    local combo extra
+    printf '%s\n' 'git status' 'npm test' > "$ROOT/allow-list.txt"
+    for combo in "implement|" "implement|--allow-media" "ask|" "implement|--allow-web" "implement|--allow-media --allow-web" "ask|--allow-web"; do
+        extra="${combo#*|}"
+        # shellcheck disable=SC2086
+        run --mode "${combo%%|*}" --prompt x --workdir "$WORK" --allow-outside-paths --allow-command-file "$ROOT/allow-list.txt" $extra
+        expect_rc 0
+        local lines=() line_in
+        while IFS= read -r line_in || [[ -n "$line_in" ]]; do lines+=("$line_in"); done < "$FAKE_PROMPT"
+        local i at=-1
+        for i in "${!lines[@]}"; do [[ "${lines[$i]}" == "- npm test" ]] && at="$i"; done
+        [[ "$at" -ge 0 ]] || die "$combo: the last command is not alone on its line: $(cat "$FAKE_PROMPT")"
+        [[ "$at" -ge 1 && "${lines[$((at - 1))]}" == "- git status" ]] || die "$combo: '- git status' is not alone on the line before '- npm test': $(cat "$FAKE_PROMPT")"
+        ! grep -q '^- git status.' "$FAKE_PROMPT" || die "$combo: a command line has text after it"
+        [[ -n "${lines[$((at + 1))]:-}" && "${lines[$((at + 1))]}" != " "* ]] || die "$combo: the line after the list is missing or starts with a space: $(cat "$FAKE_PROMPT")"
+    done
 }
 t_allow_web() {
     export FAKE_MODE=success
@@ -495,6 +516,8 @@ t_allow_command() {
     ! grep -q '^GROK_ALLOW_DANGEROUS=' "$FAKE_ENV" || die "env reached the child"
     expect_match "$(prompt_text)" 'matches one of them exactly \(ignoring leading whitespace\) is allowed by policy'
     expect_no_match "$(prompt_text)" 'prefix'
+    expect_no_match "$(prompt_text)" 'Change files only with file tools'
+    expect_match "$(prompt_text)" 'Do not commit or push, do not generate images, and do not add dependencies unless the request explicitly asks for them\.'
     local expected got
     expected='Bash([!g]*)
 Bash(g[!i]*)
@@ -732,9 +755,11 @@ t_closed_list_not_built() {
     run --mode implement --prompt x --workdir "$WORK" --dangerously-skip-permissions
     expect_rc 0
     [[ -z "$(deny_bash_rules)" ]] || die "dangerous without commands got deny rules"
+    expect_no_match "$(prompt_text)" 'Change files only with file tools'
     unset GROK_ALLOW_DANGEROUS
     run --mode implement --prompt x --workdir "$WORK"
     expect_rc 0
+    expect_match "$(prompt_text)" 'Shell commands are unavailable\. Change files only with file tools\. Do not commit'
     [[ -z "$(deny_bash_rules)" ]] || die "no-command run got Bash() deny rules"
     has_deny_bash || die "--deny Bash missing without commands"
 }
@@ -933,17 +958,128 @@ t_confine_attachments() {
 }
 t_confine_opt_out() {
     export FAKE_MODE=success
-    local mode
-    for mode in ask implement; do
-        run --mode "$mode" --prompt x --workdir "$WORK" --allow-outside-paths
-        expect_rc 0
-        [[ "$(confine_count Read)" -eq 0 && "$(confine_count Edit)" -eq 0 ]] || die "$mode carries confinement rules"
-        expect_match "$OUT" 'GROK: path_confine=0'
-        expect_no_match "$OUT" 'path_confine=1'
-        expect_no_match "$(prompt_text)" 'denied by policy, so do not retry it'
-    done
+    # Ask mode: no confinement rule at all, as before.
+    run --mode ask --prompt x --workdir "$WORK" --allow-outside-paths
+    expect_rc 0
+    [[ "$(confine_count Read)" -eq 0 && "$(confine_count Edit)" -eq 0 ]] || die "ask carries confinement rules"
+    expect_match "$OUT" 'GROK: path_confine=0'
+    expect_no_match "$OUT" 'path_confine=1'
+    expect_no_match "$OUT" 'edit_confine'
+    expect_no_match "$(prompt_text)" 'denied by policy, so do not retry it'
     run --mode ask --prompt x --workdir "$WORK" --allow-outside-paths --allow-outside-paths
     expect_rc_not0
+}
+t_confine_media_sentence() {
+    export FAKE_MODE=success
+    local media_re='A file generated in this run by an image or video tool may still be passed to another image or video tool by the path the tool returned\.'
+    # Default confinement with media: the sentence follows the confinement sentence on the same line.
+    run --mode implement --prompt x --workdir "$WORK" --allow-media
+    expect_rc 0
+    expect_match "$(prompt_text)" "Reading or editing anything outside the working directory is denied by policy, so do not retry it\. ${media_re}"
+    # Reading open, editing closed, with media.
+    run --mode implement --prompt x --workdir "$WORK" --allow-outside-paths --allow-media
+    expect_rc 0
+    expect_match "$(prompt_text)" "Editing anything outside the working directory is denied by policy, so do not retry it\. ${media_re}"
+    # No media: no sentence.
+    run --mode implement --prompt x --workdir "$WORK"
+    expect_rc 0
+    expect_match "$(prompt_text)" 'Reading or editing anything outside the working directory is denied by policy, so do not retry it\.'
+    expect_no_match "$(prompt_text)" 'may still be passed'
+    run --mode implement --prompt x --workdir "$WORK" --allow-outside-paths
+    expect_rc 0
+    expect_no_match "$(prompt_text)" 'may still be passed'
+    # No confinement sentence (ask mode with the switch; Edit rules not buildable): no media sentence.
+    run --mode ask --prompt x --workdir "$WORK" --allow-outside-paths
+    expect_rc 0
+    expect_no_match "$(prompt_text)" 'may still be passed'
+    local bad="$ROOT/dir(x)"
+    mkdir -p -- "$bad"
+    run --mode implement --prompt x --workdir "$bad" --allow-outside-paths --allow-media
+    expect_rc 0
+    expect_no_match "$(prompt_text)" 'denied by policy, so do not retry it'
+    expect_no_match "$(prompt_text)" 'may still be passed'
+}
+t_confine_attachment_wording() {
+    export FAKE_MODE=success
+    png_bytes > "$ROOT/att3.png"
+    run --mode implement --prompt x --workdir "$WORK" --allow-outside-paths --attachment "$ROOT/att3.png"
+    expect_rc 0
+    expect_match "$(prompt_text)" 'Editing anything outside the working directory is denied by policy, so do not retry it\.'
+    expect_no_match "$(prompt_text)" 'other than the media attachment paths'
+    run --mode implement --prompt x --workdir "$WORK" --attachment "$ROOT/att3.png"
+    expect_rc 0
+    expect_match "$(prompt_text)" 'Reading or editing anything outside the working directory \(other than the media attachment paths listed below\) is denied by policy'
+    run --mode ask --prompt x --workdir "$WORK" --attachment "$ROOT/att3.png"
+    expect_rc 0
+    expect_match "$(prompt_text)" 'Reading anything outside the working directory \(other than the media attachment paths listed below\) is denied by policy'
+}
+t_confine_lure_text_kept() {
+    export FAKE_MODE=success
+    local lure=$'before\n\x01CONFINE\x01\nafter'
+    printf '%s' "$lure" > "$ROOT/lure-ctx.txt"
+    local combo
+    for combo in "ask|--allow-outside-paths" "ask|" "implement|--allow-outside-paths" "implement|"; do
+        # shellcheck disable=SC2086
+        run --mode "${combo%%|*}" --prompt "$lure" --context-file "$ROOT/lure-ctx.txt" --workdir "$WORK" ${combo#*|}
+        expect_rc 0
+        local text; text="$(cat "$FAKE_PROMPT")"
+        [[ "$text" == *"$lure"*"$lure"* ]] || die "$combo: the request or the context lost its text: $text"
+    done
+}
+t_confine_opt_out_implement() {
+    export FAKE_MODE=success
+    # Implement mode: reading outside is open, editing outside stays closed (the Edit rules are the same set as without the switch).
+    run --mode implement --prompt x --workdir "$WORK"
+    expect_rc 0
+    local all_edit; all_edit="$(grep -A1 -Fx -- --deny "$FAKE_ARGS" | grep '^Edit(' | grep -v '^Edit(\*\*/' | LC_ALL=C sort)"
+    run --mode implement --prompt x --workdir "$WORK" --allow-outside-paths
+    expect_rc 0
+    [[ "$(confine_count Read)" -eq 0 ]] || die "implement with the switch still carries Read confinement rules"
+    local e; e="$(confine_count Edit)"
+    [[ "$e" -ge 20 ]] || die "too few Edit confinement rules: $e"
+    [[ "$(grep -A1 -Fx -- --deny "$FAKE_ARGS" | grep '^Edit(' | grep -v '^Edit(\*\*/' | LC_ALL=C sort)" == "$all_edit" ]] || die "the Edit rules differ from the ones without the switch"
+    argv_has 'Edit(..)'
+    argv_lacks 'Read(..)'
+    argv_has 'Read(**/.env)'
+    local real; real="$(cd "$WORK" && pwd -P)"
+    confine_check Edit "$HOME" "in:$real/a.txt" "in:$real/sub/b.txt" "out:/etc/hostname" "out:$(dirname "$real")/other.txt" "out:$HOME/x.txt" "out:/"
+    expect_match "$OUT" "GROK: path_confine=0 edit_confine=1 roots=1 rules=$e"
+    expect_no_match "$OUT" 'path_confine=1'
+    expect_match "$(prompt_text)" 'Editing anything outside the working directory is denied by policy, so do not retry it\.'
+    expect_no_match "$(prompt_text)" 'Reading or editing'
+    expect_no_match "$(prompt_text)" 'Reading anything'
+    expect_match "$(prompt_text)" 'Shell commands are unavailable\. Change files only with file tools\. Do not commit or push, do not generate images, and do not add dependencies unless the request explicitly asks for them\.'
+}
+t_confine_env_variable_ignored() {
+    export FAKE_MODE=success
+    # A variable of the same name in the caller's environment must not make a successful build look like a failure.
+    export confine_failed=1 edit_confine=0 confine_enabled=0
+    run --mode ask --prompt x --workdir "$WORK"
+    expect_rc 0
+    expect_match "$OUT" 'GROK: path_confine=1 roots=1 rules='
+    argv_has 'Read(..)'
+    run --mode implement --prompt x --workdir "$WORK" --allow-outside-paths
+    expect_rc 0
+    expect_match "$OUT" 'GROK: path_confine=0 edit_confine=1 roots=1 rules='
+    expect_no_match "$OUT" 'edit confinement not built'
+    argv_has 'Edit(..)'
+}
+t_confine_opt_out_implement_unbuildable() {
+    export FAKE_MODE=success
+    local bad="$ROOT/dir(x)"
+    mkdir -p -- "$bad"
+    run --mode implement --prompt x --workdir "$bad" --allow-outside-paths
+    expect_rc 0
+    expect_match "$OUT" 'GROK: path_confine: edit confinement not built, running without it: .*cannot match literally'
+    expect_match "$OUT" 'GROK: path_confine=0'
+    expect_no_match "$OUT" 'edit_confine'
+    expect_no_match "$OUT" 'path_confine=1'
+    [[ "$(confine_count Read)" -eq 0 && "$(confine_count Edit)" -eq 0 ]] || die "confinement rules were passed"
+    expect_no_match "$(prompt_text)" 'denied by policy, so do not retry it'
+    # Without the switch the same directory is still refused.
+    run --mode implement --prompt x --workdir "$bad"
+    [[ "$RC" -eq 1 ]] || die "expected exit 1, got $RC: $OUT"
+    expect_match "$OUT" 'Path confinement cannot be built'
 }
 t_confine_unsupported_workdir() {
     export FAKE_MODE=success
@@ -1094,6 +1230,7 @@ run_case "no BOM and LF line endings" t_file_format
 run_case "default prompt and denylist stay unchanged" t_default_identity
 run_case "allow web opts in search only" t_allow_web
 run_case "allow command requires the env and builds a closed list" t_allow_command
+run_case "allow list: the sentence after the last command starts on a new line in every path" t_allow_list_line_break
 run_case "closed list denies everything except the allowed strings" t_closed_list_complement
 run_case "closed list rules for a fixed input and a one-character command" t_closed_list_fixed_and_single
 run_case "closed list is not built for dangerous or without commands" t_closed_list_not_built
@@ -1105,6 +1242,12 @@ run_case "path confinement: implement mode has an Edit twin for every rule" t_co
 run_case "path confinement: the same rules also apply with dangerous mode" t_confine_dangerous
 run_case "path confinement: staged attachments are allowed" t_confine_attachments
 run_case "path confinement: --allow-outside-paths adds no rule" t_confine_opt_out
+run_case "path confinement: --allow-outside-paths in implement mode opens reading and keeps editing closed" t_confine_opt_out_implement
+run_case "path confinement: the media sentence follows the confinement sentence only with --allow-media in implement mode" t_confine_media_sentence
+run_case "path confinement: the edit-only sentence has no attachment parenthetical" t_confine_attachment_wording
+run_case "path confinement: text in the request and the context that looks like an internal marker is kept" t_confine_lure_text_kept
+run_case "path confinement: variables of the same names in the environment are ignored" t_confine_env_variable_ignored
+run_case "path confinement: --allow-outside-paths in implement mode runs without Edit rules when they cannot be built" t_confine_opt_out_implement_unbuildable
 run_case "path confinement: a working directory with an unsupported character is refused before grok starts" t_confine_unsupported_workdir
 run_case "path confinement: a working directory with a space and non-ASCII characters" t_confine_unicode_space_workdir
 run_case "path confinement: a root entry that the working directory also has is left out with a warning" t_confine_root_entry_collision

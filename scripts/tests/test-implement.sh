@@ -247,6 +247,7 @@ t_lock_content_during_run() {
 cp -- "$SNOOP_SESSION.lock" "$SNOOP_COPY" 2>/dev/null || echo missing > "$SNOOP_COPY"
 exec bash "$REAL_FAKE" "$@"
 SNOOP
+    chmod +x "$ROOT/lock-snoop.sh"
     export SNOOP_SESSION="$SESSION" SNOOP_COPY="$ROOT/lock-copy.txt" REAL_FAKE="$here/fake-grok.sh"
     export GROK_BIN="$ROOT/lock-snoop.sh"
     run --spec-file "$SPEC" --repo "$REPO" --session "$SESSION"
@@ -423,12 +424,32 @@ t_allow_outside_paths_forwarded() {
     expect_match "$OUT" 'GROK: path_confine=1 roots=1 rules='
     argv_has 'Edit(..)'
     argv_has 'Read(..)'
+    local prompt; prompt="$(cat "$FAKE_PROMPT")"
+    expect_no_match "$prompt" '## 対象外の読み取りの追記'
+    expect_match "$prompt" '依存追加は、依頼に明示されているときだけ行い'
+    expect_match "$prompt" 'Reading or editing anything outside the working directory is denied by policy'
     new_repo
     run --spec-file "$SPEC" --repo "$REPO" --allow-outside-paths
     expect_rc 0
-    expect_match "$OUT" 'GROK: path_confine=0'
-    argv_lacks 'Edit(..)'
+    expect_match "$OUT" 'GROK: path_confine=0 edit_confine=1 roots=1 rules='
+    argv_has 'Edit(..)'
     argv_lacks 'Read(..)'
+    prompt="$(cat "$FAKE_PROMPT")"
+    expect_match "$prompt" '## 対象外の読み取りの追記\(この呼び出しのみ。第 2 項の例外\)'
+    expect_match "$prompt" '対象リポジトリの外のファイルの読み取り、列挙、検索が許可されている'
+    expect_match "$prompt" '第 1 項\(対象リポジトリ内のファイルだけを変更する\)と第 3 項は変わらない'
+    expect_match "$prompt" '「対象外の読み取りの追記」があるときの、その範囲の読み取り、列挙、検索、'
+    expect_match "$prompt" 'Editing anything outside the working directory is denied by policy, so do not retry it\.'
+    expect_no_match "$prompt" '## 実行許可の追記'
+    # The outside-read addendum sits between the safety text and the spec, after the execution addendum when both are given.
+    export GROK_ALLOW_DANGEROUS=1
+    new_repo
+    run --spec-file "$SPEC" --repo "$REPO" --allow-outside-paths --allow-command "git status"
+    expect_rc 0
+    prompt="$(cat "$FAKE_PROMPT")"
+    expect_match "$prompt" '## 実行許可の追記.*## 対象外の読み取りの追記.*---'
+    expect_match "$prompt" '依頼に明示されていない依存追加'
+    unset GROK_ALLOW_DANGEROUS
     run --repo "$REPO" --session "$ROOT/unused-session.json" --close-session --allow-outside-paths
     expect_rc_not0
     expect_match "$OUT" 'cannot be combined with --close-session'
@@ -455,6 +476,11 @@ t_shell_opt_in() {
     expect_match "$prompt" '実行許可の追記'
     expect_match "$prompt" '同じものだけがポリシーで許可され'
     expect_no_match "$prompt" '前方一致'
+    expect_match "$prompt" '依頼の遂行と検証に必要な範囲でだけ実行する'
+    expect_match "$prompt" '追記があるときは、許可されたコマンドによるファイルの変更を妨げない'
+    expect_match "$prompt" '実行許可の追記で実行したものは結果を報告し'
+    expect_no_match "$prompt" '依頼の検証に必要な範囲でだけ'
+    expect_no_match "$prompt" '（自身では実行しない。'
     local deny_count=0
     prev=""
     while IFS= read -r line || [[ -n "$line" ]]; do

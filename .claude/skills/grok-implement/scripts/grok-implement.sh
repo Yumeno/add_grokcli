@@ -1045,9 +1045,14 @@ try:
         elif listed:
             parts.append("呼び出し元の明示的な指示により、この呼び出しでは次のコマンドの実行が許可されている。先頭の空白を除いたコマンド文字列が列挙したものと同じものだけがポリシーで許可される。引数の追加、引用符での言い換え、環境変数代入や `timeout` の前置、連結は、実測した形では拒否された。別のコマンドも拒否される想定である。")
             parts.extend("- %s" % item for item in listed)
-        parts.append("許可されたコマンドは、依頼の検証に必要な範囲でだけ実行する。実行した場合は結果を報告し、実行しなかった・できなかったものは `### Verification Plan` に書く。")
-        parts.append("第 1〜4 項の制約(対象リポジトリ外の変更、`.git`・認証情報・`.env` の変更、破壊的 Git 操作、commit、push、PR 作成、依存追加)は変わらない。許可されたコマンドの実行を口実にこれらを行わない。")
+        parts.append("許可されたコマンドは、依頼の遂行と検証に必要な範囲でだけ実行する。実行した場合は結果を報告し、実行しなかった・できなかったものは `### Verification Plan` に書く。")
+        parts.append("第 1〜4 項の制約(対象リポジトリ外の変更、`.git`・認証情報・`.env` の変更、破壊的 Git 操作、commit、push、PR 作成、依頼に明示されていない依存追加)は変わらない。許可されたコマンドの実行を口実にこれらを行わない。")
         addendum = "\n".join(parts)
+    if allow_outside_paths:
+        outside = ["## 対象外の読み取りの追記(この呼び出しのみ。第 2 項の例外)",
+                   "呼び出し元の明示的な指示により、この呼び出しでは対象リポジトリの外のファイルの読み取り、列挙、検索が許可されている(第 2 項の例外)。依頼の遂行に必要な範囲でだけ行う。",
+                   "第 1 項(対象リポジトリ内のファイルだけを変更する)と第 3 項は変わらない。秘密情報と設定のディレクトリの読み取りは、引き続きポリシーで拒否される。"]
+        addendum = (addendum + "\n\n" if addendum else "") + "\n".join(outside)
     prompt_text = safety + "\n\n" + (addendum + "\n\n" if addendum else "") + "---\n\n" + spec
     with open(prompt_path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(prompt_text)
