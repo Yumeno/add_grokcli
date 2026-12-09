@@ -658,6 +658,7 @@ if [[ "$allow_outside_paths" -eq 0 || "$edit_confine" -eq 1 ]]; then
     confine_media=""
     if [[ "${#attachments[@]}" -gt 0 || -n "$attachment_list" ]]; then confine_media=" (other than the media attachment paths listed below)"; fi
     mode_line="${mode_line}"$'\n'"${confine_verb} anything outside the working directory${confine_media} is denied by policy, so do not retry it."
+    if [[ "$allow_media" -eq 1 ]]; then mode_line="${mode_line} A file generated in this run by an image or video tool may still be passed to another image or video tool by the path the tool returned."; fi
 fi
 
 owned_prompt="$(mktemp "${TMPDIR:-/tmp}/grok-prompt.XXXXXX")"

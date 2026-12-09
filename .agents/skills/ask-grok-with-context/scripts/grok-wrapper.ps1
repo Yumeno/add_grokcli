@@ -629,6 +629,7 @@ if (-not $AllowOutsidePaths -or $editConfine) {
     $confineVerb = if ($AllowOutsidePaths) { "Editing" } elseif ($Mode -eq "implement") { "Reading or editing" } else { "Reading" }
     $confineMedia = if ($Attachment -or $AttachmentList) { " (other than the media attachment paths listed below)" } else { "" }
     $confineText = "`n$confineVerb anything outside the working directory$confineMedia is denied by policy, so do not retry it."
+    if ($AllowMedia) { $confineText += " A file generated in this run by an image or video tool may still be passed to another image or video tool by the path the tool returned." }
 }
 $markerAt = $inputText.IndexOf($confineMarker, [StringComparison]::Ordinal)
 if ($markerAt -ge 0) { $inputText = $inputText.Substring(0, $markerAt) + $confineText + $inputText.Substring($markerAt + $confineMarker.Length) }

@@ -481,6 +481,7 @@ t_allow_list_line_break() {
         local i at=-1
         for i in "${!lines[@]}"; do [[ "${lines[$i]}" == "- npm test" ]] && at="$i"; done
         [[ "$at" -ge 0 ]] || die "$combo: the last command is not alone on its line: $(cat "$FAKE_PROMPT")"
+        [[ "$at" -ge 1 && "${lines[$((at - 1))]}" == "- git status" ]] || die "$combo: '- git status' is not alone on the line before '- npm test': $(cat "$FAKE_PROMPT")"
         ! grep -q '^- git status.' "$FAKE_PROMPT" || die "$combo: a command line has text after it"
         [[ -n "${lines[$((at + 1))]:-}" && "${lines[$((at + 1))]}" != " "* ]] || die "$combo: the line after the list is missing or starts with a space: $(cat "$FAKE_PROMPT")"
     done
@@ -967,6 +968,36 @@ t_confine_opt_out() {
     run --mode ask --prompt x --workdir "$WORK" --allow-outside-paths --allow-outside-paths
     expect_rc_not0
 }
+t_confine_media_sentence() {
+    export FAKE_MODE=success
+    local media_re='A file generated in this run by an image or video tool may still be passed to another image or video tool by the path the tool returned\.'
+    # Default confinement with media: the sentence follows the confinement sentence on the same line.
+    run --mode implement --prompt x --workdir "$WORK" --allow-media
+    expect_rc 0
+    expect_match "$(prompt_text)" "Reading or editing anything outside the working directory is denied by policy, so do not retry it\. ${media_re}"
+    # Reading open, editing closed, with media.
+    run --mode implement --prompt x --workdir "$WORK" --allow-outside-paths --allow-media
+    expect_rc 0
+    expect_match "$(prompt_text)" "Editing anything outside the working directory is denied by policy, so do not retry it\. ${media_re}"
+    # No media: no sentence.
+    run --mode implement --prompt x --workdir "$WORK"
+    expect_rc 0
+    expect_match "$(prompt_text)" 'Reading or editing anything outside the working directory is denied by policy, so do not retry it\.'
+    expect_no_match "$(prompt_text)" 'may still be passed'
+    run --mode implement --prompt x --workdir "$WORK" --allow-outside-paths
+    expect_rc 0
+    expect_no_match "$(prompt_text)" 'may still be passed'
+    # No confinement sentence (ask mode with the switch; Edit rules not buildable): no media sentence.
+    run --mode ask --prompt x --workdir "$WORK" --allow-outside-paths
+    expect_rc 0
+    expect_no_match "$(prompt_text)" 'may still be passed'
+    local bad="$ROOT/dir(x)"
+    mkdir -p -- "$bad"
+    run --mode implement --prompt x --workdir "$bad" --allow-outside-paths --allow-media
+    expect_rc 0
+    expect_no_match "$(prompt_text)" 'denied by policy, so do not retry it'
+    expect_no_match "$(prompt_text)" 'may still be passed'
+}
 t_confine_opt_out_implement() {
     export FAKE_MODE=success
     # Implement mode: reading outside is open, editing outside stays closed (the Edit rules are the same set as without the switch).
@@ -1184,6 +1215,7 @@ run_case "path confinement: the same rules also apply with dangerous mode" t_con
 run_case "path confinement: staged attachments are allowed" t_confine_attachments
 run_case "path confinement: --allow-outside-paths adds no rule" t_confine_opt_out
 run_case "path confinement: --allow-outside-paths in implement mode opens reading and keeps editing closed" t_confine_opt_out_implement
+run_case "path confinement: the media sentence follows the confinement sentence only with --allow-media in implement mode" t_confine_media_sentence
 run_case "path confinement: variables of the same names in the environment are ignored" t_confine_env_variable_ignored
 run_case "path confinement: --allow-outside-paths in implement mode runs without Edit rules when they cannot be built" t_confine_opt_out_implement_unbuildable
 run_case "path confinement: a working directory with an unsupported character is refused before grok starts" t_confine_unsupported_workdir

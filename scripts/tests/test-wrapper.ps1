@@ -924,8 +924,41 @@ Bash(git[! ]*)
         $argv = Argv
         if ((Get-ConfineRules $argv "Read").Count -ne 0 -or (Get-ConfineRules $argv "Edit").Count -ne 0) { throw "confinement rules were passed" }
         if ($argv -contains 'Edit(..)') { throw "Edit(..) was passed" }
+        foreach ($fixed in @('Read(**/.env)', 'Edit(**/.env)', 'Edit(**/.git/**)', 'Read(**/.ssh/**)', 'Read(**/.git/**)', 'Edit(**/.grok/**)')) {
+            if ($argv -notcontains $fixed) { throw "the fixed deny rule $fixed is gone after the fallback" }
+        }
         $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
         if ($prompt -match 'denied by policy, so do not retry it') { throw "the preamble claims a confinement that was dropped: $prompt" }
+    }
+    Case "path confinement: the media sentence follows the confinement sentence only with -AllowMedia in implement mode" {
+        $env:FAKE_MODE = "success"
+        $mediaSentence = 'A file generated in this run by an image or video tool may still be passed to another image or video tool by the path the tool returned\.'
+        # The edit-only sentence (reading open, editing closed), with and without media. A directory outside the home directory keeps the rules short.
+        if ($HaveOutsideDir) {
+            $ws = $PubWork
+            $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $ws, "-AllowOutsidePaths", "-AllowMedia")
+            if ($result.Code -ne 0) { throw $result.Text }
+            $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+            if ($prompt -notmatch ("Editing anything outside the working directory is denied by policy, so do not retry it\. " + $mediaSentence)) { throw "media sentence missing or not on the same line: $prompt" }
+            $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $ws, "-AllowOutsidePaths")
+            if ($result.Code -ne 0) { throw $result.Text }
+            $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+            if ($prompt -notmatch 'Editing anything outside the working directory is denied by policy, so do not retry it\.' -or $prompt -match 'may still be passed') { throw "media sentence without -AllowMedia: $prompt" }
+        } else {
+            Skip-Part "media sentence after the edit-only confinement sentence" "no writable directory outside the home directory (the rules do not fit the fake grok's command line)"
+        }
+        # Ask mode with the switch has no confinement sentence, so no media sentence either (-AllowMedia is refused in ask mode).
+        $result = Run-Confined @("-Mode", "ask", "-Prompt", "x", "-WorkDir", $Work, "-AllowOutsidePaths")
+        if ($result.Code -ne 0) { throw $result.Text }
+        $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+        if ($prompt -match 'may still be passed') { throw "media sentence in ask mode: $prompt" }
+        # The Edit rules do not fit: the confinement sentence and the media sentence are both removed from the prompt.
+        $long = Join-Path $Root ("long3-" + ("abcdefghij" * 6))
+        New-Item -ItemType Directory -Path $long -Force | Out-Null
+        $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $long, "-AllowOutsidePaths", "-AllowMedia")
+        if ($result.Code -ne 0 -or $result.Text -notmatch 'edit confinement not built') { throw "the length fallback did not apply: $($result.Text)" }
+        $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+        if ($prompt -match 'may still be passed' -or $prompt -match 'denied by policy, so do not retry it') { throw "sentences stayed after the fallback: $prompt" }
     }
     Case "path confinement: when the command line is still too long without the Edit rules, there is no warning and no start" {
         $env:FAKE_MODE = "success"
@@ -953,6 +986,7 @@ Bash(git[! ]*)
                 $lines = @(Get-Content -LiteralPath $env:FAKE_PROMPT -Encoding UTF8)
                 $at = [array]::IndexOf($lines, "- npm test")
                 if ($at -lt 0) { throw "$($combo -join ' '): the last command is not alone on its line: $($lines -join '|')" }
+                if ($lines -notcontains "- git status" -or $at -lt 1 -or $lines[$at - 1] -ne "- git status") { throw "$($combo -join ' '): '- git status' is not alone on the line before '- npm test': $($lines -join '|')" }
                 if ($lines | Where-Object { $_ -like "- git status*" -and $_ -ne "- git status" }) { throw "$($combo -join ' '): a command line has text after it" }
                 if ($at + 1 -ge $lines.Count -or $lines[$at + 1] -notmatch '^\S') { throw "$($combo -join ' '): the line after the list is missing or starts with a space: $($lines -join '|')" }
             }
