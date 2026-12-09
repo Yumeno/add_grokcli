@@ -16,7 +16,7 @@ Claude Code、Codex、Antigravity CLI から Grok CLI (`grok`) へ質問、レ�
 | `list-grok-models` | `grok models` と wrapper の保存設定の確認 |
 | `set-grok-model` | wrapper の既定モデルの保存、確認 |
 
-`ask-*` は読み取り専用です。`grok-implement` だけがファイル編集を許し、ユーザーが明示的に実装委任した場合に限って起動します。
+`ask-*` は既定では読み取り専用です(シェルコマンドは、ユーザーが明示したときだけ開けます。下の「コマンド実行のopt-in」)。`grok-implement` だけがファイル編集を許し、ユーザーが明示的に実装委任した場合に限って起動します。
 
 ## 前提条件
 
