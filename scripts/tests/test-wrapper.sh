@@ -364,8 +364,17 @@ t_leftover_noend() {
     local took=$((SECONDS - start))
     expect_rc 1
     expect_match "$OUT" 'without an end event'
+    expect_match "$OUT" 'GROK: output drain cut'
     expect_no_match "$OUT" 'timed out'
     [[ "$took" -lt 15 ]] || die "took ${took}s: $OUT"
+}
+t_leftover_end_short_timeout() {
+    # Grok exits at once; the deadline (3s) comes before the 5s drain window. It is still a finished run, not a timeout.
+    export FAKE_MODE=leftover-end
+    run --prompt x --workdir "$WORK" --timeout 3
+    expect_rc 0
+    expect_match "$OUT" 'fake response'
+    expect_no_match "$OUT" 'timed out'
 }
 t_tool_and_denied() {
     export FAKE_MODE=tool
@@ -1240,6 +1249,7 @@ run_case "timeout" t_timeout
 run_case "sandbox warning is surfaced on timeout with exit code 2" t_sandbox_warning_on_timeout
 run_case "a leftover process holding the output pipe does not turn a finished run into a timeout (end event seen, drain)" t_leftover_end
 run_case "a leftover process holding the output pipe: no end event still fails as before, without waiting for the timeout (drain)" t_leftover_noend
+run_case "a leftover process holding the output pipe: a deadline shorter than the drain window is not a timeout once grok has exited (drain)" t_leftover_end_short_timeout
 run_case "tool on stderr and denied" t_tool_and_denied
 run_case "policy denial is reported with its reason and the answer succeeds" t_policy_denied
 run_case "plain failed update is not a denial and shows its reason" t_failed_plain

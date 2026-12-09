@@ -476,6 +476,7 @@ try {
         if ($result.Code -ne 0) { throw "exit $($result.Code): $($result.Text)" }
         if ($result.Stdout -notmatch 'fake response') { throw "no body: $($result.Text)" }
         if ($result.Stderr -notmatch 'GROK: output drain cut') { throw "no drain cut line: $($result.Stderr)" }
+        if ($result.Stderr -notmatch 'GROK: stderr drain cut') { throw "no stderr drain cut line: $($result.Stderr)" }
         if ($result.Text -match 'timed out') { throw $result.Text }
         if ($result.Seconds -ge 15) { throw "took $($result.Seconds) s" }
     }
@@ -484,6 +485,7 @@ try {
         $result = Run-Timed @("-Prompt", "x", "-WorkDir", $Work, "-Timeout", "30")
         $env:FAKE_MODE = "success"
         if ($result.Code -ne 1 -or $result.Text -notmatch 'without an end event') { throw "exit $($result.Code): $($result.Text)" }
+        if ($result.Stderr -notmatch 'GROK: output drain cut') { throw "no drain cut line: $($result.Stderr)" }
         if ($result.Text -match 'timed out') { throw $result.Text }
         if ($result.Seconds -ge 15) { throw "took $($result.Seconds) s" }
     }

@@ -879,10 +879,14 @@ exit_seen_at = None
 while True:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        timeout_fail()
+        # The deadline is for Grok itself. If Grok has already exited, take what is queued and go on to the normal checks.
+        if proc.poll() is None:
+            timeout_fail()
+        if lines.empty():
+            break
     if exit_seen_at is None and proc.poll() is not None:
         exit_seen_at = time.monotonic()
-    wait = min(remaining, 1)
+    wait = max(0.01, min(remaining, 1))
     if exit_seen_at is not None:
         grace_left = DRAIN_GRACE - (time.monotonic() - exit_seen_at)
         if grace_left <= 0 and lines.empty():
