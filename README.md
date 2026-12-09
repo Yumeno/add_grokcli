@@ -127,7 +127,7 @@ Claude Code では `/ask-grok ...` のように呼び出す。
 | MCP | `-AllowMcp` / `--allow-mcp` | ユーザーが MCP の利用を明示したとき。下の「呼び出し契約」 |
 | シェルコマンド(列挙したものだけ) | `-AllowCommand`、`-AllowCommandFile` / `--allow-command`、`--allow-command-file` | 実行するコマンドをユーザーが明示し、`GROK_ALLOW_DANGEROUS=1` をその呼び出しに付ける。下の「コマンド実行のopt-in」 |
 | シェルコマンド(承認なし) | `-DangerouslySkipPermissions` / `--dangerously-skip-permissions` | 承認なしのシェルにすることを、ユーザーがその依頼で明示したときだけ(`GROK_ALLOW_DANGEROUS=1` も要る)。コマンドを限定できないことだけを理由に、スキルの判断では付けない。その場合はユーザーに確認する |
-| 作業フォルダの外の読み取り(実装モードは編集も) | `-AllowOutsidePaths` / `--allow-outside-paths` | ユーザーが外へのアクセスを明示したとき。実装モードでは外への編集の拒否も外れるので、編集を含めて明示されたときだけ。下の「作業フォルダの外」 |
+| 作業フォルダの外の読み取り(実装モードは編集も) | `-AllowOutsidePaths` / `--allow-outside-paths` | 質問系では、ユーザーが外を読ませると明示したとき。実装委任では、外を読ませる・編集させるためには使わない(委任先への指示は変わらない)。閉じ込めのルールを作れず、閉じ込めなしで動かすことをユーザーが了解したときだけ。下の「作業フォルダの外」 |
 | リポジトリを Grok に直接読ませる | `-WorkDir <リポジトリ>` / `--workdir` | `ask-grok-with-context` だけ。この使い方では、同じ依頼で求められても、シェルコマンド、MCP、作業フォルダの外の指定は一緒に渡さない(Web と X の検索だけは、ユーザーが求めたとき渡す)。下の「リポジトリを直接読ませる」 |
 | 画像・動画の生成と編集 | 仕様の行頭の `操作: 画像生成` などの行 | `grok-implement` だけ。下の「呼び出し契約」 |
 
@@ -194,7 +194,11 @@ Web 検索、ページ取得、X の検索は既定で渡さない。`--disable-
 作業フォルダの外は、既定で読めない。質問モード、実装モード、dangerous のどれでも既定で有効である。wrapper は「許可するフォルダ以外のすべて」を、`--deny Read(<ルール>)` の列として Grok に渡す。実装モードでは同じルールを `--deny Edit(<ルール>)` としても渡し、作業フォルダの外への編集も拒否する(Windows の Grok 1.0.104 は `--sandbox` が適用されず、`search_replace` が作業フォルダの外に書けることを実測したため)。既存の `Read` / `Edit` の deny(上記)はそのまま残る。
 
 - 許可するフォルダ(roots): 解決した作業フォルダと、添付があるときに wrapper が添付の複製を置く一時フォルダだけである。それぞれ、wrapper が使う書き方と、リンク、ジャンクション、8.3 名を解決した実パスの両方を許可する(同じなら1つ)。bash 版は作業フォルダを最初に実パスへ直して Grok の作業フォルダにするので、`--workdir` にリンクを渡した場合、リンクの書き方は許可に入らない。ホームは `USERPROFILE`(PowerShell 版)または `HOME`(bash 版)で、空または未設定のときは、すべての roots をホームの外として扱う。
-- 外す: `-AllowOutsidePaths`(bash は `--allow-outside-paths`)を付けた呼び出しだけは、閉じ込めのルールを渡さない(Read も Edit も)。ユーザーが作業フォルダの外を読ませると明示したときだけ付ける。実装モードでは、外への編集の拒否も一緒に外れる(Windows では外に書ける)ので、外への編集も含めてユーザーが明示したときだけ付ける。`grok-implement` にも同じスイッチがあり、wrapper へ渡す。`-CloseSession` とは同時に付けない。
+- 外す: `-AllowOutsidePaths`(bash は `--allow-outside-paths`)を付けた呼び出しだけは、閉じ込めのルールを渡さない(Read も Edit も)。質問系のスキルでは、ユーザーが作業フォルダの外を読ませると明示したときだけ付ける。`grok-implement` にも同じスイッチがあり wrapper へ渡すが、位置づけが違う。
+  - 実装委任で外れるのは、ツール側の拒否だけである(外への編集の拒否も一緒に外れ、Windows では外に書けるようになる)。helper が委任先に渡す指示(`scripts/grok-implement-safety.txt` の第1項「対象リポジトリ内のファイルだけを変更する」、第2項「対象外のファイルを読み取り、列挙、検索しない」)は、付けても変わらない。
+  - そのため実装委任では、外を読ませる・編集させるための機能ではない。下のとおりルールを作れないときに、閉じ込めなしで動かすための逃げ道である。リポジトリを別のパスに置くこともできず、ユーザーがその依頼で了解したときだけ使う。スキルの判断では付けない。
+  - 実装委任で外の資料が要るときは、テキストを仕様に入れるか、添付で渡す。外のファイルを編集させたいときは、そのリポジトリを対象にして委任する。
+  - `-CloseSession` とは同時に付けない。
 - ルールの形(Grok 1.0.104 の Windows と WSL で実測した): ホームの下は `~/` で始まるルールで、`~/` のルールは、ツールに渡されたパスが `~/` 表記でも絶対パス表記でも一致する。ホームの外の Windows は `<ドライブ>:/` で始まるルールと、他のドライブ、UNC(`//**`)、親(`..`、`../**`)で、大文字小文字を区別しないので文字は `[Cc]` のように両方の形を並べる。Linux と macOS は、ホームの外を `/` の中身の実際の一覧から1つずつ書く(`/etc`、`/etc/**` など)。macOS だけ文字の大文字小文字を区別しない。最初の階層に `/[!h]*` のようなワイルドカードを書かないのは、Grok のフォルダ検索が `/` で始まるルールを作業フォルダからの相対パターンとしても読み、作業フォルダの直下が検索から漏れるためである。
 - 作れないときは Grok を起動せず、`Path confinement cannot be built: <理由>. Use a directory without those characters, or pass -AllowOutsidePaths to run without the confinement.`(bash は `--allow-outside-paths`)で終了コード 1 になる。理由は、roots のパスに `[ ] ! ^ \ * ? ( ) , { }` か制御文字がある、Windows で roots が UNC パスまたはドライブのパスでない、の場合である。PowerShell 版は、組み立てた引数の全体が長さの上限(32000文字。テスト用の cmd.exe 経路は 8000 文字)を超えるときも起動せず、メッセージで「作業フォルダのパスを短くするか `-AllowOutsidePaths` で減らせる」ことを知らせる。ルールの長さは、パスの1区間の長さの2乗で増える。大文字小文字を区別しない場合、英字は両方の形を並べるので1文字が 4 文字になる(数字や記号は1文字)。これを抑えるため、ある階層で許可する名前が1つだけのときは、判定する位置より前の文字を `?`(任意の1文字)で書く(`?????[!/Ee]*` のような形。ASCII 以外の文字はそのまま書く)。許可する名前が1つなら、それ以外の名前はどれも拒否してよいので、範囲は変わらない。この形で、`...\customer-relationship-management\authentication-service` のような長い名前の作業フォルダでも実装モード(Read と Edit の2倍)で起動でき、実 Grok で `?` のルールが外を拒否することを確かめた。そのため PowerShell 版は、wrapper が自分で作る一時フォルダの名前を短くしてある(作業フォルダは `gk` と 10 進 12 桁、添付の置き場は `gm` と 10 進 12 桁、場所は `%TEMP%`。bash 版は変えていない)。
 - Linux と macOS の追加の扱い: ルート直下の名前は `/` の一覧から、作業フォルダの直下の名前はその一覧から取る。作業フォルダの直下にルート直下と同じ名前(`etc`、`lib`、`tmp` など)があると、その名前を閉じると作業フォルダの同名フォルダが検索から漏れるので、その名前のルールは外し、stderr に `GROK: path_confine: not closed: /<名前> (the working directory has an entry of that name)` と出す(その名前の下は閉じない)。名前に上の文字を含むルート直下のエントリも、ルールにできないので外して警告を出す。作業フォルダの最初の階層がルート直下の名前のとき(作業フォルダが `/tmp/...` にあるなど)で、作業フォルダの直下に同名のフォルダがあるときは `GROK: path_confine: folder search may skip <名前>/ in the working directory` と警告する。
@@ -211,7 +215,7 @@ Web 検索、ページ取得、X の検索は既定で渡さない。`--disable-
 
 wrapper は Grok の Claude / Cursor 互換の走査（CLAUDE.md、hooks、MCP 設定、rules、skills）を、子プロセスの環境変数 `GROK_CLAUDE_*_ENABLED` と `GROK_CURSOR_*_ENABLED`（各 AGENTS、HOOKS、MCPS、RULES、SKILLS の計10個）を `0` にして無効にする。wrapper 自身の環境は変えない。Codex 互換の走査（`.agents/`、`compat.codex.*`）には無効化手段が無いので、preamble で起動を禁止する。対象リポジトリの `.grok/hooks/` は、folder trust を与えていれば Grok 側で実行され得る。
 
-保証範囲に注意する。`GROK_CLAUDE_*` / `GROK_CURSOR_*` の環境変数は、Claude / Cursor 互換の走査だけを止める。次は wrapper では無効化できない: global の hooks（`~/.grok/hooks/*.json`、`~/.grok/config.toml`）、`managed_config.toml` と `requirements.toml` による組織配布・強制の hooks、インストール済み plugin の hooks、folder trust を与えたリポジトリの `.grok/hooks/*.json`。これらはユーザーまたは組織が設定する自動化であり、委任先が書き換える経路は Tier 1（`.grok/hooks/**`、`.grok/config.toml`）で失敗にする。実装委任の前に `grok inspect` で、これらを含む読み込まれる hooks と設定を確認する。
+保証範囲に注意する。`GROK_CLAUDE_*` / `GROK_CURSOR_*` の環境変数は、Claude / Cursor 互換の走査だけを止める。次は wrapper では無効化できない: global の hooks（`~/.grok/hooks/*.json`、`~/.grok/config.toml`）、`managed_config.toml` と `requirements.toml` による組織配布・強制の hooks、インストール済み plugin の hooks、folder trust を与えたリポジトリの `.grok/hooks/*.json`。これらはユーザーまたは組織が設定する自動化であり、委任先が書き換える経路は Tier 1（`.grok/hooks/**`、`.grok/config.toml`）で失敗にする。実装委任の前に `grok inspect` で、これらを含む読み込まれる hooks と設定を確認する。見つけたときの扱い(内容をユーザーへ伝える。ユーザー自身が管理するリポジトリと確認できないときは、委任の前に確かめる)は `grok-implement` の SKILL.md の「hooks と設定の確認」にある。
 
 ### 起動、継続、出力の形
 
@@ -346,8 +350,8 @@ wrapper の失敗は stdout の `[GROK_WRAPPER_ERROR] <理由>` と、0 以外�
 | `grok timed out after <N>s`(終了コード 2) | 時間切れ。`-Timeout` / `--timeout` を延ばすか、依頼を分ける。 |
 | `grok stopped with stopReason <値>` | 正常終了(`end_turn`)以外で止まった。ターン数の上限に達した場合は `-MaxTurns` / `--max-turns` を上げる(上限に達したときの `stopReason` の値は実測していない)。 |
 | 回答の後ろに `[GROK_DENIED_ACTIONS] ...` | Grok が deny の対象(秘密情報、設定のディレクトリ、作業フォルダの外、許可していないコマンド)に触れようとして拒否された。回答は成功として返っている。回答がその情報を前提にしていないかを確かめる。 |
-| `grok produced no response because a tool call was denied or blocked.` | 拒否のあと、回答が1文字も無かった。まず `[GROK_DENIED_ACTIONS]` の理由を読む。秘密情報や設定のディレクトリへの deny で拒否されたものは、コンテキストや添付などの別の経路で渡し直さない(コンテキストに入れた内容には deny が効かず、そのまま送信される)。作業フォルダの外が理由のときは、依頼を作業フォルダの中で完結する形に直すか、送ってよいと確かめた内容だけをコンテキストで渡す。外を読ませる必要があり、ユーザーが明示したときだけ `-AllowOutsidePaths` を付ける(実装モードでは外への編集の拒否も外れるので、編集を含めて明示されたときだけ)。リポジトリを直接読ませる使い方では `-AllowOutsidePaths` を付けず、送ってよいと確かめた外の内容をテキストで渡す。 |
-| `Path confinement cannot be built: ...` | 作業フォルダのパスに `[ ] ! ^ \ * ? ( ) , { }` か制御文字がある、または Windows でドライブのパスでない(UNC など)。別のフォルダを使う(上の「作業フォルダの外」)。 |
+| `grok produced no response because a tool call was denied or blocked.` | 拒否のあと、回答が1文字も無かった。まず `[GROK_DENIED_ACTIONS]` の理由を読む。秘密情報や設定のディレクトリへの deny で拒否されたものは、コンテキストや添付などの別の経路で渡し直さない(コンテキストに入れた内容には deny が効かず、そのまま送信される)。作業フォルダの外が理由のときは、依頼を作業フォルダの中で完結する形に直すか、送ってよいと確かめた内容だけをコンテキストで渡す。質問系で外を読ませる必要があり、ユーザーが明示したときだけ `-AllowOutsidePaths` を付ける。リポジトリを直接読ませる使い方と実装委任では付けず、送ってよいと確かめた外の内容をテキスト(実装委任では仕様か添付)で渡す。 |
+| `Path confinement cannot be built: ...` | 作業フォルダのパスに `[ ] ! ^ \ * ? ( ) , { }` か制御文字がある、または Windows でドライブのパスでない(UNC など)。別のフォルダを使う。使えないときは、閉じ込めなしで動かしてよいかをユーザーに確かめる(スキルの判断では `-AllowOutsidePaths` を付けない。リポジトリを直接読ませる使い方では付けず、テキストで渡す方式に切り替える。上の「作業フォルダの外」)。 |
 | `The grok command line is <N> characters ...` | PowerShell 版で、引数の全体が Windows の上限を超えた。作業フォルダのパスを短くするか、許可するコマンドを減らす。 |
 | `-AllowCommand, -AllowCommandFile and -DangerouslySkipPermissions require the environment variable GROK_ALLOW_DANGEROUS=1 ...` | シェルの opt-in に鍵が付いていない。その呼び出しにだけ環境変数を付ける(上の「コマンド実行のopt-in」)。 |
 | `Allowed command from ... contains a character ...` | 閉じたリストで扱えない文字や形である。使える文字と形は上の「コマンド実行のopt-in」にある。 |

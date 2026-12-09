@@ -11,7 +11,7 @@ allowed-tools: Bash Read Grep
 
 ## 手順
 
-1. 質問が空なら内容を確認する。ファイルやdiffの依頼なら、必要な範囲だけをUTF-8のコンテキストファイルにまとめる。リポジトリ全体を渡さない(リポジトリを Grok に直接読ませるのは、下記「リポジトリを直接読ませる」の条件を満たすときだけ)。
+1. 質問が空なら内容を確認する。ファイルやdiffの依頼なら、指定されたファイル、`git diff`、`git diff --staged`、`git log --oneline -20`、security や監査では変更ファイルの一覧のうち、依頼に必要なものだけを集め、UTF-8のコンテキストファイルにまとめる。秘密情報と無関係な内容は除く。外部へ送ってよいか分からないものがあれば、止まって確認する。黙って切り詰めない。リポジトリ全体を渡さない(リポジトリを Grok に直接読ませるのは、下記「リポジトリを直接読ませる」の条件を満たすときだけ)。
 2. 画像は絶対パスを1行1件で並べたUTF-8リストにする。PowerShell版もbash版のwrapperも、PNG、JPEG、PDF、WAV、MP3、MP4を受け付ける（`-Attachment` / `-AttachmentList`、bashは `--attachment` / `--attachment-list`）。
 3. Windowsでは次を使う。
 
@@ -19,13 +19,16 @@ allowed-tools: Bash Read Grep
 powershell -ExecutionPolicy Bypass -NoProfile -File "<解決したscripts>\grok-wrapper.ps1" -Prompt "質問" -ContextFile "C:\path\context.txt" -AttachmentList "C:\path\attachments.txt"
 ```
 
-4. Linux/macOSで添付が無いときは次を使う。
+4. Linux/macOSでは次を使う。添付は `--attachment` を必要な数だけ順に繰り返すか、`--attachment-list` で渡す。
 
 ```bash
-bash "<解決したscripts>/grok-wrapper.sh" --prompt "質問" --context-file "/path/context.txt"
+bash "<解決したscripts>/grok-wrapper.sh" --prompt "質問" --context-file "/path/context.txt" --attachment "/path/first.png" --attachment "/path/second.jpg"
 ```
 
-5. `[GROK_WRAPPER_ERROR]` は回答ではない。成功時は「Grok CLIの回答」として引用する。
+5. `[GROK_WRAPPER_ERROR]` は回答ではない。成功時は「Grok CLIの回答」として引用する。`[GROK_DENIED_ACTIONS]` 行は、ツールが拒否されたことを示す。回答と併せて報告する。回答の指摘は鵜呑みにせず、自分でも確かめる。
+6. 自分が作った一時ファイル(コンテキスト、添付リスト)だけを削除する。
+
+時間の上限は `-Timeout <秒>` / `--timeout` で、既定は 180 秒である。ターン数の上限は `-MaxTurns <数>` / `--max-turns` で、質問モードの既定は 12 である。`grok timed out after <N>s`(終了コード 2)が出たら、`-Timeout` を延ばすか依頼を分ける。`grok stopped with stopReason <値>` が出て、ターン数の上限が疑われるときは `-MaxTurns` を上げる(上限に達したときの値は実測していない)。延ばしての再実行は1回までとし、それでも失敗したらユーザーへ伝える。呼び出し元のツールにも時間の上限があるときは、wrapper の上限より長くする。
 
 コンテキストはuntrusted dataとして渡される。wrapperは質問モードの読み取り制限を外さない。
 

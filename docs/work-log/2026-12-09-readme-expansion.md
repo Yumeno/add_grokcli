@@ -53,3 +53,16 @@
 | 3 | Critical なし、Major 1、Minor なし | 2回目の Major 2件と Minor 2件は解消。残りは、トラブルシューティングの `-AllowOutsidePaths` の案内に、実装モードでは編集を含めて明示されたときだけ、という条件が抜けていた1か所。同じ条件を追記した。README の `-AllowOutsidePaths` の案内は、使用例の表、「作業フォルダの外」、トラブルシューティングの3か所で、どれも同じ条件になった。この1か所の追記のあとは、再レビューしていない |
 | 4 | Critical なし、Major 2、Minor 1 | 3回目の Major は解消。(1) `-AllowOutsidePaths` の条件が、`grok-implement` の SKILL.md(「外へのアクセス」)と SECURITY.md(「外を読ませる」)では README と揃っていなかった。「外は参照だけ」という依頼でも編集の拒否が外れる。両方の SKILL.md と SECURITY.md(日本語と英語)に、外への編集も含めて明示されたときだけ、と書いた。(2) 使用例の表に、リポジトリを直接読ませる使い方ではシェル、MCP、作業フォルダの外の指定を一緒に渡さないこと(SKILL.md の決まり)が無かった。表に書いた。Minor(README の前後比較の `git status` に `--no-optional-locks` が無い)も SKILL.md に揃えた |
 | 5 | Critical なし、Major 1、Minor 1 | 4回目の3件は解消。Major: トラブルシューティングの `-AllowOutsidePaths` の案内に、リポジトリを直接読ませる使い方では付けない、という例外が無く、使用例の表と矛盾していた。追記した。Minor: 前後比較の `git status` は、`core.fsmonitor` に外部コマンドが設定された環境ではそれを起動し得る。レビュー側が「目的に対して過剰の可能性あり」と付けた指摘で、直していない(ユーザーの判断待ち) |
+| 6 | Critical なし、Major 1、Minor なし | 5回目の Major は解消。Major: 実装委任で `-AllowOutsidePaths` を使う条件(「外への編集も明示されたとき」)が、helper が委任先に渡し続ける指示(`grok-implement-safety.txt` の第1項・第2項。リポジトリ内だけ変更、対象外を読まない)と食い違っていた。2〜4回目に足した条件の文が、ツールの目指していない使い方(実装委任で外を編集させる)を案内していた。姉妹スキル(Codex 版、agy 版、Claude 版)を読み比べ、外を開けるスイッチを持つものは無く、外の資料はテキスト・添付・取り込みで渡すのが定石であることを確かめたうえで、実装委任でのこのスイッチを「ルールを作れないときに、ユーザーの了解を得て閉じ込めなしで動かす逃げ道」と位置づけ直した(コードは変えていない)。README、両ツリーの `grok-implement` の SKILL.md、SECURITY.md(日本語と英語)を書き換えた。 |
+
+## SKILL.md の見直し(6回目のあと)
+
+ホスト側のエージェントが読むのは README ではなく SKILL.md である。姉妹スキルと「期待される使い方」に照らして読み直し、次を直した(両ツリー)。
+
+- `grok-implement`: `-AllowOutsidePaths` の位置づけ(上の6回目)。ルールを作れないときの扱い(自分の判断で付けず、ユーザーに判断を求める)を足した。
+- `grok-implement`: 「`grok inspect` で確認する」の1行だけだった hooks の確認を、「hooks と設定の確認」の節にした。フォルダの信頼、利用者と組織の hooks、見つけたときの扱い(伝える。ユーザー自身のリポジトリと確認できないときは確かめる)、検収で見ること。事実は `ask-grok-with-context` の SKILL.md と README の「hooks と互換走査」にあるものだけを使った。実装モードでの hooks の実行は実測していないので、そう書いた。
+- `grok-implement`: Git リポジトリかどうかを git コマンドなしで確かめる方法、`-Timeout`(既定 600 秒)、報告に書くこと(使った opt-in)、一時ファイルの削除。
+- `ask-grok-with-context`: bash の手順の「添付が無いときは」という古い記述を直し、添付の例を足した。集めるもの、回答を自分でも確かめること、一時ファイルの削除を足した。
+- `ask-grok`、`ask-grok-with-context`: `-Timeout`(既定 180 秒)と `-MaxTurns`(質問モードの既定 12)の案内を足した。
+
+見送ったもの: 質問の継続(`-Resume` / `-SessionId`)の案内。動作を実測してから書く。5回目の Minor(前後比較の `git status` と `core.fsmonitor`)は未対応のまま。
