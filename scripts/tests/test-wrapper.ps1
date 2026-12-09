@@ -57,6 +57,30 @@ function Run([string[]]$Arguments) {
     Remove-Item -LiteralPath $outFile, $errFile -ErrorAction SilentlyContinue
     return @{ Code = $process.ExitCode; Text = ($stdout + "`n" + $stderr); Stdout = $stdout; Stderr = $stderr }
 }
+# Like Run, but returns when the wrapper process itself exits (Seconds is how long that took). Start-Process -Wait also waits for
+# the leftover process of the drain cases below, which keeps handles it inherited from the wrapper, so it cannot be used to time them.
+function Run-Timed([string[]]$Arguments) {
+    if ($Arguments -notcontains "-AllowOutsidePaths") { $Arguments = @($Arguments) + "-AllowOutsidePaths" }
+    $outFile = Join-Path $Root ("out-" + [guid]::NewGuid().ToString("N") + ".txt")
+    $errFile = Join-Path $Root ("err-" + [guid]::NewGuid().ToString("N") + ".txt")
+    $allArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $Wrapper) + $Arguments
+    $argString = ($allArgs | ForEach-Object { Quote-Cmd $_ }) -join " "
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $process = Start-Process -FilePath "powershell" -ArgumentList $argString -RedirectStandardOutput $outFile -RedirectStandardError $errFile -PassThru -NoNewWindow
+    $null = $process.Handle  # keep the handle so ExitCode can be read
+    if (-not $process.WaitForExit(120000)) { $process.Kill(); throw "the wrapper did not exit within 120 s" }
+    $watch.Stop()
+    # The leftover process may still have the files open for writing, so read them with sharing allowed.
+    function Read-SharedText([string]$Path) {
+        if (-not (Test-Path -LiteralPath $Path)) { return "" }
+        $stream = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]"ReadWrite, Delete")
+        try { return (New-Object IO.StreamReader($stream, (New-Object Text.UTF8Encoding($false)))).ReadToEnd() } finally { $stream.Dispose() }
+    }
+    $stdout = Read-SharedText $outFile
+    $stderr = Read-SharedText $errFile
+    Remove-Item -LiteralPath $outFile, $errFile -ErrorAction SilentlyContinue
+    return @{ Code = $process.ExitCode; Text = ($stdout + "`n" + $stderr); Stdout = $stdout; Stderr = $stderr; Seconds = $watch.Elapsed.TotalSeconds }
+}
 $script:total = 0
 $script:matched = 0
 $script:timings = @()
@@ -444,6 +468,24 @@ try {
         Remove-Item Env:FAKE_GROK_SANDBOX_WARN -ErrorAction SilentlyContinue
         if ($result.Code -ne 2 -or $result.Text -notmatch 'timed out') { throw "exit $($result.Code): $($result.Text)" }
         if (([regex]::Matches($result.Stderr, 'warning=sandbox_not_enforced profile=read-only')).Count -ne 1) { throw "not exactly once: $($result.Stderr)" }
+    }
+    Case "a leftover process holding the output pipe does not turn a finished run into a timeout (end event seen, drain)" {
+        $env:FAKE_MODE = "leftover-end"
+        $result = Run-Timed @("-Prompt", "x", "-WorkDir", $Work, "-Timeout", "30")
+        $env:FAKE_MODE = "success"
+        if ($result.Code -ne 0) { throw "exit $($result.Code): $($result.Text)" }
+        if ($result.Stdout -notmatch 'fake response') { throw "no body: $($result.Text)" }
+        if ($result.Stderr -notmatch 'GROK: output drain cut') { throw "no drain cut line: $($result.Stderr)" }
+        if ($result.Text -match 'timed out') { throw $result.Text }
+        if ($result.Seconds -ge 15) { throw "took $($result.Seconds) s" }
+    }
+    Case "a leftover process holding the output pipe: no end event still fails as before, without waiting for the timeout (drain)" {
+        $env:FAKE_MODE = "leftover-noend"
+        $result = Run-Timed @("-Prompt", "x", "-WorkDir", $Work, "-Timeout", "30")
+        $env:FAKE_MODE = "success"
+        if ($result.Code -ne 1 -or $result.Text -notmatch 'without an end event') { throw "exit $($result.Code): $($result.Text)" }
+        if ($result.Text -match 'timed out') { throw $result.Text }
+        if ($result.Seconds -ge 15) { throw "took $($result.Seconds) s" }
     }
     Case "tool on stderr and denied" {
         $env:FAKE_MODE = "tool"
@@ -1196,8 +1238,14 @@ Bash(git[! ]*)
         }
     }
 } finally {
-    if ($PubRoot -ne $Root) { Remove-Item -LiteralPath $PubRoot -Recurse -Force -ErrorAction SilentlyContinue }
-    Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue
+    # A leftover process of the drain cases may still hold a file for a few seconds: retry the removal (about 15 s at most).
+    foreach ($dir in @($PubRoot, $Root | Select-Object -Unique)) {
+        for ($try = 0; $try -lt 15 -and (Test-Path -LiteralPath $dir); $try++) {
+            if ($try -gt 0) { Start-Sleep -Seconds 1 }
+            Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        if (Test-Path -LiteralPath $dir) { Write-Host "NOTE test directory left behind: $dir" }
+    }
     Remove-Item Env:GROK_WRAPPER_MODEL -ErrorAction SilentlyContinue
     Remove-Item Env:FAKE_MODE -ErrorAction SilentlyContinue
     Remove-Item Env:FAKE_STOP -ErrorAction SilentlyContinue

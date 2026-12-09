@@ -317,6 +317,7 @@ bash scripts/grok-wrapper.sh --prompt "順番に比較して" \
 - **Windows の `--sandbox`**: Windows の Grok 1.0.104 は `--sandbox` を適用できない。wrapper は、Grok の stderr に `sandbox could not be applied` を含む行を見つけたとき、stderr に `GROK: warning=sandbox_not_enforced ...` を出す。これは既知の状態の通知で、失敗ではない(上の「呼び出し契約」)。この行が出ないことは、sandbox が適用された証拠にはならない(Grok が警告の文面を変えると検出できない)。
 - **Grok の更新**: wrapper は `--no-auto-update` を付けるので、wrapper 経由の実行では自動更新をしない。利用者が Grok を更新したら、deny の照合が変わっていないかを `scripts/tests/real-grok-policy.*` と `scripts/tests/real-grok-paths.*` で確かめる(実 Grok を起動し、利用枠を使う)。
 - **時間とターン数の上限**: `-Timeout` / `--timeout` の既定は wrapper が 180 秒、`grok-implement` が 600 秒で、超えると Grok を止めて終了コード 2 で終わる(実装委任では、そのあとのガード、検収、セッションの更新が失敗すると、その終了コード(6、検収の失敗のコード、4)が優先される)。ターン数の上限(`--max-turns`)の既定は質問モードが 12、実装モードが 40 で、wrapper の `-MaxTurns` / `--max-turns` で変えられる。
+- **Grok が起こしたプロセスが残る場合**: Grok が終了しても、Grok が起こしたプロセス(許可したコマンドのバックグラウンド処理、hooks、MCP サーバーなど)が出力を握ったまま残ると、出力の終わりが来ない。wrapper は、Grok の終了を確かめてから 5 秒たっても出力が閉じなければ、読むのをやめて通常の判定へ進み、stderr に `GROK: output drain cut 5s after grok exit (a leftover process may still hold the pipe)` を出す(終了の印を受け取っていれば成功、受け取っていなければ `grok stream ended without an end event` の失敗になる)。PowerShell 版は、Grok の stderr も同じ枠で待ち、閉じなければ `GROK: stderr drain cut (kept nothing)` を出して、stderr の内容(sandbox の警告を含む)は捨てる。残ったプロセスは止めない。残ったプロセスは、wrapper を呼んだ側の出力も握り得るので、呼び出し側の作りによっては、そのプロセスが終わるまで呼び出しが返らないことがある。この行が出たら、残っているプロセスが無いかを確かめる。偽の Grok で確かめた挙動で、実 Grok でこの状況が起きるかは確かめていない。
 - **同時実行**: 同じリポジトリへの実装委任を同時に走らせない(上の「実装委任」)。
 
 ## テスト

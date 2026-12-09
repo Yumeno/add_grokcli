@@ -346,6 +346,27 @@ t_sandbox_warning_on_timeout() {
     count="$(printf '%s\n' "$OUT" | grep -c 'warning=sandbox_not_enforced')"
     [[ "$count" -eq 1 ]] || die "not exactly once ($count): $OUT"
 }
+t_leftover_end() {
+    export FAKE_MODE=leftover-end
+    local start=$SECONDS
+    run --prompt x --workdir "$WORK" --timeout 30
+    local took=$((SECONDS - start))
+    expect_rc 0
+    expect_match "$OUT" 'fake response'
+    expect_match "$OUT" 'GROK: output drain cut'
+    expect_no_match "$OUT" 'timed out'
+    [[ "$took" -lt 15 ]] || die "took ${took}s: $OUT"
+}
+t_leftover_noend() {
+    export FAKE_MODE=leftover-noend
+    local start=$SECONDS
+    run --prompt x --workdir "$WORK" --timeout 30
+    local took=$((SECONDS - start))
+    expect_rc 1
+    expect_match "$OUT" 'without an end event'
+    expect_no_match "$OUT" 'timed out'
+    [[ "$took" -lt 15 ]] || die "took ${took}s: $OUT"
+}
 t_tool_and_denied() {
     export FAKE_MODE=tool
     run --prompt x --workdir "$WORK"
@@ -1217,6 +1238,8 @@ run_case "sandbox warning is also surfaced when grok fails" t_sandbox_warning_on
 run_case "no sandbox warning without the grok warning" t_no_sandbox_warning
 run_case "timeout" t_timeout
 run_case "sandbox warning is surfaced on timeout with exit code 2" t_sandbox_warning_on_timeout
+run_case "a leftover process holding the output pipe does not turn a finished run into a timeout (end event seen, drain)" t_leftover_end
+run_case "a leftover process holding the output pipe: no end event still fails as before, without waiting for the timeout (drain)" t_leftover_noend
 run_case "tool on stderr and denied" t_tool_and_denied
 run_case "policy denial is reported with its reason and the answer succeeds" t_policy_denied
 run_case "plain failed update is not a denial and shows its reason" t_failed_plain

@@ -871,12 +871,26 @@ def timeout_fail():
         pass
     fail(2, f"grok timed out after {timeout}s")
 deadline = time.monotonic() + timeout
+# How long to keep reading Grok's stdout after Grok itself has exited. A leftover process that Grok started can keep the pipe
+# open, so the EOF never comes; once Grok has exited and this long has passed, stop waiting and go on with what was read.
+# Fixed on purpose (no environment override).
+DRAIN_GRACE = 5.0
+exit_seen_at = None
 while True:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         timeout_fail()
+    if exit_seen_at is None and proc.poll() is not None:
+        exit_seen_at = time.monotonic()
+    wait = min(remaining, 1)
+    if exit_seen_at is not None:
+        grace_left = DRAIN_GRACE - (time.monotonic() - exit_seen_at)
+        if grace_left <= 0 and lines.empty():
+            sys.stderr.write("GROK: output drain cut 5s after grok exit (a leftover process may still hold the pipe)\n")
+            break
+        wait = min(wait, max(0.01, grace_left))
     try:
-        raw = lines.get(timeout=min(remaining, 1))
+        raw = lines.get(timeout=wait)
     except queue.Empty:
         continue
     if raw is None:
