@@ -1,4 +1,7 @@
-﻿$ErrorActionPreference = "Continue"
+﻿param([string]$Filter = "")
+# -Filter <text>: run only the cases whose name contains <text> (case-insensitive).
+# GROK_TEST_TIMING=1: PASS lines get the elapsed seconds, and the slowest 10 cases and the total are printed at the end.
+$ErrorActionPreference = "Continue"
 $Wrapper = Join-Path (Split-Path $PSScriptRoot -Parent) "grok-wrapper.ps1"
 # Short names: the path confinement rules (default on) grow with the square of a path segment's length, and the fake grok
 # is started through cmd.exe, which caps the command line at 8191 characters.
@@ -54,10 +57,36 @@ function Run([string[]]$Arguments) {
     Remove-Item -LiteralPath $outFile, $errFile -ErrorAction SilentlyContinue
     return @{ Code = $process.ExitCode; Text = ($stdout + "`n" + $stderr); Stdout = $stdout; Stderr = $stderr }
 }
+$script:total = 0
+$script:matched = 0
+$script:timings = @()
 function Case([string]$Name, [scriptblock]$Body) {
+    $script:total++
+    if ($Filter -and $Name.IndexOf($Filter, [StringComparison]::OrdinalIgnoreCase) -lt 0) { return }
+    $script:matched++
     $script:caseSkipped = $false
-    try { & $Body; if (-not $script:caseSkipped) { $script:passed++; Write-Host "PASS $Name" } }
-    catch { $script:failed++; Write-Host "FAIL $Name -- $_" }
+    $timing = ($env:GROK_TEST_TIMING -eq "1")
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        & $Body
+        $sw.Stop()
+        if (-not $script:caseSkipped) {
+            $suffix = ""
+            if ($timing) { $suffix = " ({0}s)" -f $sw.Elapsed.TotalSeconds.ToString("F1", [Globalization.CultureInfo]::InvariantCulture) }
+            $script:passed++; Write-Host "PASS $Name$suffix"
+        }
+    }
+    catch { $sw.Stop(); $script:failed++; Write-Host "FAIL $Name -- $_" }
+    if ($timing) { $script:timings += [pscustomobject]@{ Name = $Name; Sec = $sw.Elapsed.TotalSeconds } }
+}
+function Write-TimingSummary {
+    if ($env:GROK_TEST_TIMING -ne "1") { return }
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    Write-Host "TIMING slowest 10 cases:"
+    foreach ($t in ($script:timings | Sort-Object Sec -Descending | Select-Object -First 10)) { Write-Host ("  {0}s  {1}" -f $t.Sec.ToString("F1", $inv), $t.Name) }
+    $sum = ($script:timings | Measure-Object Sec -Sum).Sum
+    if ($null -eq $sum) { $sum = 0 }
+    Write-Host ("TIMING total {0}s" -f ([double]$sum).ToString("F1", $inv))
 }
 function Argv { return @(Get-Content -LiteralPath $env:FAKE_ARGS -Encoding UTF8) }
 # Simple Bash() glob matcher, used only to check the deny rules the wrapper produced (no Grok involved).
@@ -1173,6 +1202,12 @@ Bash(git[! ]*)
     Remove-Item Env:FAKE_MODE -ErrorAction SilentlyContinue
     Remove-Item Env:FAKE_STOP -ErrorAction SilentlyContinue
     if ($skipped -or $skippedParts) { Write-Host "SKIPPED $skipped case(s) (not counted in OK) and $skippedParts check(s) inside cases that ran (those cases are counted in OK)" }
-    if ($failed) { Write-Host "FAILED $failed / $($passed + $failed)"; exit 1 }
-    Write-Host "OK $passed"
+    $filterNote = ""
+    if ($Filter) {
+        if ($script:matched -eq 0) { [Console]::Error.WriteLine("ERROR: no case matches filter `"$Filter`" (0 of $($script:total) cases)"); exit 1 }
+        $filterNote = " (filter: `"$Filter`", $($script:matched) of $($script:total) cases)"
+    }
+    Write-TimingSummary
+    if ($failed) { Write-Host "FAILED $failed / $($passed + $failed)$filterNote"; exit 1 }
+    Write-Host "OK $passed$filterNote"
 }
