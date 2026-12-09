@@ -468,6 +468,23 @@ t_default_identity() {
     expect_rc 0
     expect_match "$(prompt_text)" 'Image and video tools are available\. Shell commands remain unavailable\. Do not commit or push\.'
 }
+t_allow_list_line_break() {
+    export FAKE_MODE=success GROK_ALLOW_DANGEROUS=1
+    local combo extra
+    printf '%s\n' 'git status' 'npm test' > "$ROOT/allow-list.txt"
+    for combo in "implement|" "implement|--allow-media" "ask|" "implement|--allow-web" "implement|--allow-media --allow-web" "ask|--allow-web"; do
+        extra="${combo#*|}"
+        # shellcheck disable=SC2086
+        run --mode "${combo%%|*}" --prompt x --workdir "$WORK" --allow-outside-paths --allow-command-file "$ROOT/allow-list.txt" $extra
+        expect_rc 0
+        local lines; mapfile -t lines < "$FAKE_PROMPT"
+        local i at=-1
+        for i in "${!lines[@]}"; do [[ "${lines[$i]}" == "- npm test" ]] && at="$i"; done
+        [[ "$at" -ge 0 ]] || die "$combo: the last command is not alone on its line: $(cat "$FAKE_PROMPT")"
+        ! grep -q '^- git status.' "$FAKE_PROMPT" || die "$combo: a command line has text after it"
+        [[ -n "${lines[$((at + 1))]:-}" && "${lines[$((at + 1))]}" != " "* ]] || die "$combo: the line after the list is missing or starts with a space: $(cat "$FAKE_PROMPT")"
+    done
+}
 t_allow_web() {
     export FAKE_MODE=success
     run --prompt x --workdir "$WORK" --allow-web
@@ -1154,6 +1171,7 @@ run_case "no BOM and LF line endings" t_file_format
 run_case "default prompt and denylist stay unchanged" t_default_identity
 run_case "allow web opts in search only" t_allow_web
 run_case "allow command requires the env and builds a closed list" t_allow_command
+run_case "allow list: the sentence after the last command starts on a new line in every path" t_allow_list_line_break
 run_case "closed list denies everything except the allowed strings" t_closed_list_complement
 run_case "closed list rules for a fixed input and a one-character command" t_closed_list_fixed_and_single
 run_case "closed list is not built for dangerous or without commands" t_closed_list_not_built

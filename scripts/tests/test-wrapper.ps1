@@ -26,9 +26,14 @@ $env:FAKE_ENV = Join-Path $Root "env.txt"
 $passed = 0
 $failed = 0
 $skipped = 0
-# A check that needs a writable directory outside the home directory is skipped (and counted apart from PASS) when there is none.
+$skippedParts = 0
+$script:caseSkipped = $false
+# A check that needs a writable directory outside the home directory is skipped when there is none.
+# Skip-Case: the whole case was not run; Case does not count it as PASS. Skip-Part: other checks of the case ran, the case is
+# counted as PASS, and the SKIP line says which check did not run.
 $HaveOutsideDir = ($PubRoot -ne $Root)
-function Skip-Check([string]$Name, [string]$Reason) { $script:skipped++; Write-Host "SKIP $Name`: $Reason" }
+function Skip-Case([string]$Name, [string]$Reason) { $script:skipped++; $script:caseSkipped = $true; Write-Host "SKIP $Name`: $Reason" }
+function Skip-Part([string]$Name, [string]$Reason) { $script:skippedParts++; Write-Host "SKIP (part of a case that ran) $Name`: $Reason" }
 function Quote-Cmd([string]$Value) {
     if ($null -eq $Value) { return '""' }
     return '"' + ($Value -replace '"', '\"') + '"'
@@ -50,7 +55,8 @@ function Run([string[]]$Arguments) {
     return @{ Code = $process.ExitCode; Text = ($stdout + "`n" + $stderr); Stdout = $stdout; Stderr = $stderr }
 }
 function Case([string]$Name, [scriptblock]$Body) {
-    try { & $Body; $script:passed++; Write-Host "PASS $Name" }
+    $script:caseSkipped = $false
+    try { & $Body; if (-not $script:caseSkipped) { $script:passed++; Write-Host "PASS $Name" } }
     catch { $script:failed++; Write-Host "FAIL $Name -- $_" }
 }
 function Argv { return @(Get-Content -LiteralPath $env:FAKE_ARGS -Encoding UTF8) }
@@ -804,7 +810,7 @@ Bash(git[! ]*)
         $outsideRoot = $PubRoot
         if (-not $HaveOutsideDir) {
             # Inside the home directory the Read and Edit rules together do not fit the 8000 character command line of the fake grok.
-            Skip-Check "path confinement: implement mode Edit twins" "no writable directory outside the home directory (the rules do not fit the fake grok's command line)"
+            Skip-Case "path confinement: implement mode Edit twins" "no writable directory outside the home directory (the rules do not fit the fake grok's command line)"
             return
         }
         try {
@@ -867,7 +873,7 @@ Bash(git[! ]*)
         $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $ws, "-AllowOutsidePaths")
         if ($result.Code -ne 0) { throw $result.Text }
         if (-not $HaveOutsideDir -and $result.Text -match 'edit confinement not built') {
-            Skip-Check "path confinement: -AllowOutsidePaths implement mode, Edit rules" "no writable directory outside the home directory (the Edit rules do not fit the fake grok's command line)"
+            Skip-Case "path confinement: -AllowOutsidePaths implement mode, Edit rules" "no writable directory outside the home directory (the Edit rules do not fit the fake grok's command line)"
             return
         }
         $argv = Argv
@@ -881,7 +887,7 @@ Bash(git[! ]*)
             $homeOut = @("$HomeDir\x.txt", $HomeDir, "C:\Windows\win.ini", $env:PUBLIC, "$PubRoot\x.txt", $PubRoot, ($ws + "x\a.txt")) + $WinOutside
             Assert-Confine $edit @($ws, "$ws\a.txt", "$ws\sub\b.txt") $homeOut $HomeDir
         } else {
-            Skip-Check "path confinement: -AllowOutsidePaths implement, rule semantics" "no writable directory outside the home directory (the rule semantics were not checked)"
+            Skip-Part "path confinement: -AllowOutsidePaths implement, rule semantics" "no writable directory outside the home directory (the rule semantics were not checked)"
         }
         if ($result.Text -notmatch "GROK: path_confine=0 edit_confine=1 roots=1 rules=$($edit.Count)\b" -or $result.Text -match 'path_confine=1') { throw "status line: $($result.Text)" }
         $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
@@ -920,6 +926,37 @@ Bash(git[! ]*)
         if ($argv -contains 'Edit(..)') { throw "Edit(..) was passed" }
         $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
         if ($prompt -match 'denied by policy, so do not retry it') { throw "the preamble claims a confinement that was dropped: $prompt" }
+    }
+    Case "path confinement: when the command line is still too long without the Edit rules, there is no warning and no start" {
+        $env:FAKE_MODE = "success"
+        $long = Join-Path $Root ("long2-" + ("abcdefghij" * 6))
+        New-Item -ItemType Directory -Path $long -Force | Out-Null
+        Remove-Item -LiteralPath $env:FAKE_ARGS -Force -ErrorAction SilentlyContinue
+        $env:GROK_ALLOW_DANGEROUS = "1"
+        try {
+            $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $long, "-AllowOutsidePaths", "-AllowCommand", ("git " + ("abcdefghij" * 7)))
+        } finally { Remove-Item Env:GROK_ALLOW_DANGEROUS -ErrorAction SilentlyContinue }
+        if ($result.Code -ne 1 -or $result.Text -notmatch 'over the limit of 8000') { throw "expected the length failure: $($result.Code) $($result.Text)" }
+        if ($result.Text -match 'running without it' -or $result.Text -match 'GROK: path_confine') { throw "the warning or a status line was printed although the run did not start: $($result.Text)" }
+        if (Test-Path -LiteralPath $env:FAKE_ARGS) { throw "grok was started" }
+    }
+    Case "allow list: the sentence after the last command starts on a new line in every path" {
+        $env:FAKE_MODE = "success"
+        $env:GROK_ALLOW_DANGEROUS = "1"
+        try {
+            foreach ($combo in @(@("implement", @()), @("implement", @("-AllowMedia")), @("ask", @()), @("implement", @("-AllowWeb")), @("implement", @("-AllowMedia", "-AllowWeb")), @("ask", @("-AllowWeb")))) {
+                $cmdFile = Join-Path $Root "allow.txt"
+                [IO.File]::WriteAllText($cmdFile, "git status`nnpm test`n", (New-Object Text.UTF8Encoding($false)))
+                $runArgs = @("-Mode", $combo[0], "-Prompt", "x", "-WorkDir", $Work, "-AllowCommandFile", $cmdFile) + $combo[1]
+                $result = Run $runArgs
+                if ($result.Code -ne 0) { throw "$($combo -join ' '): $($result.Text)" }
+                $lines = @(Get-Content -LiteralPath $env:FAKE_PROMPT -Encoding UTF8)
+                $at = [array]::IndexOf($lines, "- npm test")
+                if ($at -lt 0) { throw "$($combo -join ' '): the last command is not alone on its line: $($lines -join '|')" }
+                if ($lines | Where-Object { $_ -like "- git status*" -and $_ -ne "- git status" }) { throw "$($combo -join ' '): a command line has text after it" }
+                if ($at + 1 -ge $lines.Count -or $lines[$at + 1] -notmatch '^\S') { throw "$($combo -join ' '): the line after the list is missing or starts with a space: $($lines -join '|')" }
+            }
+        } finally { Remove-Item Env:GROK_ALLOW_DANGEROUS -ErrorAction SilentlyContinue }
     }
     Case "path confinement: a working directory with an unsupported character is refused before grok starts" {
         $env:FAKE_MODE = "success"
@@ -1043,7 +1080,7 @@ Bash(git[! ]*)
     Remove-Item Env:GROK_WRAPPER_MODEL -ErrorAction SilentlyContinue
     Remove-Item Env:FAKE_MODE -ErrorAction SilentlyContinue
     Remove-Item Env:FAKE_STOP -ErrorAction SilentlyContinue
-    if ($skipped) { Write-Host "SKIPPED $skipped (checks not run, not counted in PASS)" }
+    if ($skipped -or $skippedParts) { Write-Host "SKIPPED $skipped case(s) (not counted in OK) and $skippedParts check(s) inside cases that ran (those cases are counted in OK)" }
     if ($failed) { Write-Host "FAILED $failed / $($passed + $failed)"; exit 1 }
     Write-Host "OK $passed"
 }

@@ -476,6 +476,11 @@ t_shell_opt_in() {
     expect_match "$prompt" '実行許可の追記'
     expect_match "$prompt" '同じものだけがポリシーで許可され'
     expect_no_match "$prompt" '前方一致'
+    expect_match "$prompt" '依頼の遂行と検証に必要な範囲でだけ実行する'
+    expect_match "$prompt" '追記があるときは、許可されたコマンドによるファイルの変更を妨げない'
+    expect_match "$prompt" '実行許可の追記で実行したものは結果を報告し'
+    expect_no_match "$prompt" '依頼の検証に必要な範囲でだけ'
+    expect_no_match "$prompt" '（自身では実行しない。'
     local deny_count=0
     prev=""
     while IFS= read -r line || [[ -n "$line" ]]; do

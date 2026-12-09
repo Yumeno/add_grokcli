@@ -349,6 +349,10 @@ try {
         $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
         if ($prompt -notmatch '実行許可の追記' -or $prompt -notmatch '同じものだけがポリシーで許可され') { throw "addendum missing: $prompt" }
         if ($prompt -match '前方一致') { throw "addendum still claims a prefix match" }
+        if ($prompt -notmatch '依頼の遂行と検証に必要な範囲でだけ実行する') { throw "addendum scope sentence missing: $prompt" }
+        if ($prompt -notmatch '追記があるときは、許可されたコマンドによるファイルの変更を妨げない') { throw "safety item 6 sentence missing: $prompt" }
+        if ($prompt -notmatch '実行許可の追記で実行したものは結果を報告し') { throw "safety item 10 sentence missing: $prompt" }
+        if ($prompt -match '依頼の検証に必要な範囲でだけ' -or $prompt -match '（自身では実行しない。') { throw "old wording remained: $prompt" }
         $denyBash = @()
         for ($i = 0; $i -lt $argv.Count - 1; $i++) { if ($argv[$i] -eq "--deny" -and $argv[$i + 1].StartsWith("Bash(")) { $denyBash += $argv[$i + 1] } }
         if ($denyBash.Count -ne 20 -or $denyBash -notcontains 'Bash([!g]*)' -or $denyBash -notcontains 'Bash(git status?*)') { throw "complement deny rules were not forwarded: $($denyBash -join ' ')" }
