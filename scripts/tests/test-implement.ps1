@@ -249,14 +249,46 @@ try {
         Remove-Item Env:FAKE_PROMPT -ErrorAction SilentlyContinue
     }
     Case "allow outside paths is forwarded to the wrapper and refused with close session" {
+        $env:FAKE_PROMPT = Join-Path $Root "outside-prompt.txt"
         Remove-Item -LiteralPath (Join-Path $Repo "hello.txt") -Force -ErrorAction SilentlyContinue
+        # With the long test paths the Edit confinement does not fit the cmd.exe command line (8000 characters) of the fake grok:
+        # the wrapper then runs without it and says so. The status line with edit_confine=1 is checked in a repository with a short path.
         $result = Run @("-SpecFile", $Spec, "-Repo", $Repo, "-AllowOutsidePaths")
         if ($result.Code -ne 0) { throw $result.Text }
-        if ($result.Text -notmatch 'GROK: path_confine=0') { throw "the wrapper did not get -AllowOutsidePaths: $($result.Text)" }
+        if ($result.Text -notmatch 'GROK: path_confine: edit confinement not built, running without it: the command line would be \d+ characters with it, over the limit of 8000' -or $result.Text -notmatch 'GROK: path_confine=0\r?\n' -or $result.Text -match 'edit_confine=1') { throw "the length fallback did not apply: $($result.Text)" }
         $argv = @(Get-Content -LiteralPath $env:FAKE_ARGS -Encoding UTF8)
-        if (@($argv | Where-Object { $_ -eq "--deny" }).Count -ne 47) { throw "unexpected deny rules: $(@($argv | Where-Object { $_ -eq '--deny' }).Count)" }
+        if ($argv -contains 'Edit(..)' -or $argv -contains 'Read(..)') { throw "confinement rules were passed after the length fallback" }
+        $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+        if ($prompt -match 'denied by policy, so do not retry it') { throw "the preamble claims a confinement that was dropped: $prompt" }
+        $ShortRepo = Join-Path $env:TEMP ("gs" + (Get-Random -Minimum 100 -Maximum 999))
+        New-Item -ItemType Directory -Path $ShortRepo -Force | Out-Null
+        git -C $ShortRepo init -q
+        git -C $ShortRepo config user.email "test@example.com"
+        git -C $ShortRepo config user.name "test"
+        [IO.File]::WriteAllText((Join-Path $ShortRepo "README.md"), "hello", $UnixNoBom)
+        git -C $ShortRepo add README.md
+        git -C $ShortRepo commit -q -m "init"
+        $result = Run @("-SpecFile", $Spec, "-Repo", $ShortRepo, "-AllowOutsidePaths")
+        if ($result.Code -ne 0) { throw $result.Text }
+        if ($result.Text -notmatch 'GROK: path_confine=0 edit_confine=1 roots=1 rules=\d+') { throw "the wrapper did not get -AllowOutsidePaths: $($result.Text)" }
+        $argv = @(Get-Content -LiteralPath $env:FAKE_ARGS -Encoding UTF8)
+        if ($argv -contains 'Read(..)') { throw "Read confinement was passed with -AllowOutsidePaths" }
+        if ($argv -notcontains 'Edit(..)') { throw "Edit confinement is missing with -AllowOutsidePaths" }
+        $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+        if ($prompt -notmatch '## 対象外の読み取りの追記\(この呼び出しのみ。第 2 項の例外\)' -or $prompt -notmatch '対象リポジトリの外のファイルの読み取りが許可されている' -or $prompt -notmatch '第 1 項\(対象リポジトリ内のファイルだけを変更する\)と第 3 項は変わらない') { throw "outside-read addendum missing: $prompt" }
+        if ($prompt -notmatch '「対象外の読み取りの追記」があるときのその範囲の読み取り') { throw "safety item 2 exception missing: $prompt" }
+        if ($prompt -notmatch 'Editing anything outside the working directory is denied by policy, so do not retry it\.') { throw "wrapper preamble missing: $prompt" }
+        if ($prompt -match '## 実行許可の追記') { throw "execution addendum without a shell opt-in: $prompt" }
+        if ($prompt -notmatch '依存追加は、依頼に明示されているときだけ行い') { throw "dependency wording missing: $prompt" }
+        $env:GROK_ALLOW_DANGEROUS = "1"
+        try { $result = Run @("-SpecFile", $Spec, "-Repo", $ShortRepo, "-AllowOutsidePaths", "-AllowCommand", "git status") } finally { Remove-Item Env:GROK_ALLOW_DANGEROUS -ErrorAction SilentlyContinue }
+        if ($result.Code -ne 0) { throw $result.Text }
+        $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+        if ($prompt -notmatch '(?s)## 実行許可の追記.*## 対象外の読み取りの追記.*---' -or $prompt -notmatch '依頼に明示されていない依存追加') { throw "both addenda missing or out of order: $prompt" }
         $result = Run @("-Repo", $Repo, "-Session", (Join-Path $Root "unused-session.json"), "-CloseSession", "-AllowOutsidePaths")
         if ($result.Code -eq 0 -or $result.Text -notmatch 'cannot be combined with -CloseSession') { throw $result.Text }
+        Remove-Item Env:FAKE_PROMPT -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $ShortRepo -Recurse -Force -ErrorAction SilentlyContinue
     }
     Case "shell opt-in is gated and repeated in the prompt" {
         Remove-Item -LiteralPath (Join-Path $Repo "hello.txt") -Force -ErrorAction SilentlyContinue

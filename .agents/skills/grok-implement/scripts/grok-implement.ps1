@@ -902,9 +902,17 @@ try {
             }
             foreach ($c in $allowForPrompt) { $addLines += "- $c" }
         }
-        $addLines += '許可されたコマンドは、依頼の検証に必要な範囲でだけ実行する。実行した場合は結果を報告し、実行しなかった・できなかったものは `### Verification Plan` に書く。'
-        $addLines += '第 1〜4 項の制約(対象リポジトリ外の変更、`.git`・認証情報・`.env` の変更、破壊的 Git 操作、commit、push、PR 作成、依存追加)は変わらない。許可されたコマンドの実行を口実にこれらを行わない。'
+        $addLines += '許可されたコマンドは、依頼の遂行と検証に必要な範囲でだけ実行する。実行した場合は結果を報告し、実行しなかった・できなかったものは `### Verification Plan` に書く。'
+        $addLines += '第 1〜4 項の制約(対象リポジトリ外の変更、`.git`・認証情報・`.env` の変更、破壊的 Git 操作、commit、push、PR 作成、依頼に明示されていない依存追加)は変わらない。許可されたコマンドの実行を口実にこれらを行わない。'
         $addendum = ($addLines -join "`n")
+    }
+    if ($AllowOutsidePaths) {
+        $outsideAdd = @(
+            '## 対象外の読み取りの追記(この呼び出しのみ。第 2 項の例外)',
+            '呼び出し元の明示的な指示により、この呼び出しでは対象リポジトリの外のファイルの読み取りが許可されている(第 2 項の例外)。依頼の遂行に必要な範囲でだけ読む。',
+            '第 1 項(対象リポジトリ内のファイルだけを変更する)と第 3 項は変わらない。秘密情報と設定のディレクトリの読み取りは、引き続きポリシーで拒否される。'
+        ) -join "`n"
+        $addendum = if ($addendum) { "$addendum`n`n$outsideAdd" } else { $outsideAdd }
     }
     $promptText = if ($addendum) { "$safety`n`n$addendum`n`n---`n`n$spec" } else { "$safety`n`n---`n`n$spec" }
     [IO.File]::WriteAllText($promptFile, $promptText, (New-Object Text.UTF8Encoding($false)))
