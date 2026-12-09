@@ -107,3 +107,13 @@ Critical なし、Major 2、Minor 6。指摘の種類が変わり、止まる条
 - Major (2): `imagine.md` が、すべての画像・動画の仕様に「シェルも実行しない」と書かせていた。コマンド実行の opt-in と一緒に使うと、helper が足す実行許可の追記と正反対になる。生成ファイルの扱いに限る文に直した(正本と同梱コピーの3か所)。
 - Minor(対応): `docs/purpose.md` の階梯の表(画像・動画の段、鍵の要る段の並び、`-WorkDir` のスキル)と「最上段でも残るもの」。`grok-implement` の hooks の確認の対象を `.grok/` 配下に限定。`-Model` の案内を `ask-grok-with-context` と `grok-implement` に追加。閉じた許可リストの `;` と `&&` の説明。`set-grok-model` の報告の書き方。
 - Minor(宿題): 依存追加が一律に禁止で、ユーザーが望んでも開けられない(`grok-implement-safety.txt`、helper の追記、wrapper の preamble の3か所。実装の変更)。保存した既定モデルを解除する手段が無い(実装の変更)。
+
+### 4回目(3回目と同じ依頼文)
+
+Critical なし、Major 2、Minor 3。前後比較で変化なし。Major は2件とも、委任先に渡す固定の指示(実装)の話で、この PR で変えた文ではない。
+
+- Major (1)(未決): コマンド実行を許可したとき、helper が足す「実行許可の追記」と、`grok-implement-safety.txt` の第6項・第10項、wrapper の preamble(`Change files only with file tools.`)がぶつかる。追記は用途を「検証に必要な範囲」に限っている。
+- Major (2)(未決): 文章だけからの動画で「静止画を確定してから動かす」と仕様に書かせるが、生成した静止画は対象リポジトリの外(Grok のセッションのディレクトリ)にあり、`grok-implement-safety.txt` の第2項(対象外を読まない)とぶつかる。1回の実行の中で、生成した静止画を動画化のツールへ渡せるかは、この作業では実測していない。
+- Minor(対応): `-AllowWeb` を開ける条件に、ページとスレッドの取得を足した。指示ファイルを見つけたときの扱いを、2つの SKILL.md で hooks と同じ形に揃えた。`-CloseSession` と印の確認の前に動く `git rev-parse` の説明を実装に合わせた。
+
+この回から、収束しないときは、各指摘に「直さない場合のリスク」と「目的に照らした修正の必要性」を書かせる(ユーザーの指示。`docs/purpose.md` の「レビューの基準」に足した)。Major の2件は、次の回でそれを見てから扱いを決める。
