@@ -4,7 +4,7 @@ Claude Code、Codex、Antigravity CLI から Grok CLI (`grok`) へ質問、レ�
 
 > Agent Skills to delegate questions, code reviews, and implementation tasks to Grok CLI from Claude Code, Codex CLI, or Antigravity CLI. Documentation is in Japanese.
 
-これは開発初期の実装です。実 Grok（v1.0.50）での E2E は、2026-10-13 に次を確認しました。ask モードの応答（`read_file, list_dir, grep` のみがツール一覧に出て、`search_tool` / `use_tool` は出ない）。コードのみの implement（`search_replace` で新規ファイルを作成でき、検収は `[GROK_VERIFY_OK]`）。`Read` の deny の発火（`.env` の `read_file` が `Denied by permission policy` で拒否される）。ディレクトリ単位の deny（`Read(**/.git)`）が `list_dir` に効くこと（`**/.git/**` だけでは `list_dir .git` が通る）。`grep` が `Read(**/*.pem)` を尊重すること。ask と implement の回では、`prompt_context.json` の `agents_md_files` が空で、`Claude.md` は送られなくなった。画像生成つきの implement は 07:35 の1件です。media 付きの継続や ask の media は未確認です。2026-12-06 には Grok 1.0.104 で、ask の読み取り、拒否の形、`-AllowCommand`、`-AllowWeb`、dangerous、実装委任と、`.git` と `.claude` への書き込み拒否を再確認しました（詳細は `docs/work-log/2026-12-06-real-grok-recheck.md`）。自動テストは Grok を起動せず、偽の `grok` で wrapper の引数と出力契約を確認します。
+これは開発初期の実装です。実 Grok（v1.0.50）での E2E は、2026-10-13 に次を確認しました。ask モードの応答（`read_file, list_dir, grep` のみがツール一覧に出て、`search_tool` / `use_tool` は出ない）。コードのみの implement（`search_replace` で新規ファイルを作成でき、検収は `[GROK_VERIFY_OK]`）。`Read` の deny の発火（`.env` の `read_file` が `Denied by permission policy` で拒否される）。ディレクトリ単位の deny（`Read(**/.git)`）が `list_dir` に効くこと（`**/.git/**` だけでは `list_dir .git` が通る）。`grep` が `Read(**/*.pem)` を尊重すること。ask と implement の回では、`prompt_context.json` の `agents_md_files` が空で、`Claude.md` は送られなくなった。画像生成つきの implement は 07:35 の1件です。ask の画像添付は 2026-12-09 に Windows と WSL で確認しました（下の「複数media」）。media 付きの継続は未確認です。2026-12-06 には Grok 1.0.104 で、ask の読み取り、拒否の形、`-AllowCommand`、`-AllowWeb`、dangerous、実装委任と、`.git` と `.claude` への書き込み拒否を再確認しました（詳細は `docs/work-log/2026-12-06-real-grok-recheck.md`）。自動テストは Grok を起動せず、偽の `grok` で wrapper の引数と出力契約を確認します。
 
 ## 提供するスキル
 
@@ -18,13 +18,15 @@ Claude Code、Codex、Antigravity CLI から Grok CLI (`grok`) へ質問、レ�
 
 `ask-*` は読み取り専用です。`grok-implement` だけがファイル編集を許し、ユーザーが明示的に実装委任した場合に限って起動します。
 
-## 前提
+## 前提条件
 
-- Grok CLI (`grok`) がインストールされ、認証済みであること
-- Windows PowerShell 5.1+、または bash と python3
-- 実装委任では対象が現在の作業ディレクトリの Git リポジトリ（ユーザーが作業中のプロジェクト）で、開始時点の worktree が clean であること。委任のためにリポジトリを新規作成しない
+- Grok CLI (`grok`) がインストールされ、認証済みであること。動作確認は 1.0.104 の Windows と WSL Ubuntu で行った(範囲は各節に書く)。初期の E2E は 1.0.50。macOS は未確認である。
+  - wrapper は `--prompt-file`、`--output-format streaming-json`、`--tools`、`--disallowed-tools`、`--allow`、`--deny`、`--permission-mode`、`--sandbox`、`--max-turns`、`--no-subagents`、`--no-auto-update`、`--disable-web-search` を使う。これらが無い版では起動時にエラーになり得る。各フラグの導入版は調べていない。
+  - deny ルールの照合(コマンドの閉じたリスト、パスの閉じ込め)は Grok の実装の観察に基づく。Grok を更新したら `scripts/tests/real-grok-policy.*` と `scripts/tests/real-grok-paths.*` で確かめる(下の「テスト」)。
+- Windows PowerShell 5.1+、または bash と python3(bash 版は python3 が無いと終了コード 1 で止まる。Python 3.7 以降が要る)
+- 実装委任では対象が現在の作業ディレクトリの Git リポジトリ（ユーザーが作業中のプロジェクト）で、開始時点の worktree が clean であること。委任のためにリポジトリを新規作成しない（同じ作業の再委任は helper の `-Session` / `--session` で継続できる）
 
-## 構成
+## 構成と互換性
 
 - `.agents/skills/`: Codex 向け正本。frontmatter は `name` と `description` のみ。Antigravity CLI への導入もこのコピーを使う。
 - `.claude/skills/`: Claude Code 向け。`disable-model-invocation: true` を付ける。
@@ -35,29 +37,116 @@ Grok は `%USERPROFILE%\.claude\skills` と `%USERPROFILE%\.agents\skills` を�
 
 ## インストール
 
-配置先は各 installer の第1引数、または PowerShell の `-DestinationRoot` で変えられる。管理対象の5スキルだけを更新し、ほかのスキルは消さない。
+各 installer は、配置先を bash の第1引数、PowerShell の `-DestinationRoot` で変えられる。管理対象の5スキルだけを、新しい版を置いてから旧版と入れ替える方式で更新し、ほかのスキルは消さない。入れ替えに失敗したときは、スキル単位で旧版に戻すことを試みる。アンインストールするには、配置先の `skills/` から管理対象の5ディレクトリ(`ask-grok`、`ask-grok-with-context`、`grok-implement`、`list-grok-models`、`set-grok-model`)を手で削除する。共有の設定ファイル(下記)は残してよい。
+
+### Codex
+
+プロジェクト内で使う場合は、このリポジトリの `.agents/skills/` をそのまま使う。ユーザー全体へ導入する場合(既定の配置先は `%USERPROFILE%\.agents\skills`、bash は `$HOME/.agents/skills`):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -NoProfile -File scripts\install-for-codex.ps1
-powershell -ExecutionPolicy Bypass -NoProfile -File scripts\install-for-claude-code.ps1
-powershell -ExecutionPolicy Bypass -NoProfile -File scripts\install-for-antigravity.ps1
 ```
-
 ```bash
 bash scripts/install-for-codex.sh
+```
+
+### Claude Code
+
+プロジェクト内で使う場合は `.claude/skills/` を使う。ユーザー全体へ導入する場合(既定の配置先は `%USERPROFILE%\.claude\skills`、bash は `$HOME/.claude/skills`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -NoProfile -File scripts\install-for-claude-code.ps1
+```
+```bash
 bash scripts/install-for-claude-code.sh
+```
+
+### Antigravity CLI (`agy`)
+
+Antigravity CLI のグローバルスキルとして導入する。CLI 版もフォルダ + `SKILL.md` の方式(`.agents` と同じ構造)を受け付けるので、ソースは `.agents/skills/` を流用する(既定の配置先は `%USERPROFILE%\.gemini\antigravity-cli\skills`、bash は `$HOME/.gemini/antigravity-cli/skills`)。
+
+```powershell
+powershell -ExecutionPolicy Bypass -NoProfile -File scripts\install-for-antigravity.ps1
+```
+```bash
 bash scripts/install-for-antigravity.sh
 ```
 
-モデル既定値は `~/.grok/config.toml` に書かない。既定の共有ファイルは次である。
+- agy は、ここでは Grok を呼び出すホストである。配置先 `.gemini\antigravity-cli\skills` は Grok 自身の探索対象ではないので(上の「構成と互換性」)、この導入で Grok のセッションからスキルが見えるようにはならない。
+- Antigravity CLI 側では、`SKILL.md` の frontmatter のうち `disable-model-invocation` や `allowed-tools` の解釈が公式ドキュメントに明記されていない(参考: [Antigravity CLI Skills](https://antigravity.google/docs/cli/plugins))。`.agents` のコピーにはこの2つが無いので、手動起動に限る保証は `description` の文言だけになる。agy をホストにした動作は、このリポジトリでは実測していない。代表の1ケースで確かめてから使う。
+- Antigravity CLI が公式にサポートする Plugin 形式(`plugin.json` + `plugins/<name>/skills/`)で包んで `agy plugin install <path>` する経路もある。単独のスキルの配布で足りない場合はこちらを検討する(このリポジトリには Plugin 形式の配布物は無い)。
+- agy がコマンドをサンドボックスの中で実行する設定のときは、下の「運用上の注意」の「呼び出し元のサンドボックス」が当てはまる。
+
+### helperと設定ファイルの配置
+
+各スキルは自分のディレクトリ直下の `scripts/` に必要な helper を同梱している。プロジェクトへの配置でもユーザー全体への導入でも、別の場所へ helper をコピーする必要は無い。
+
+モデルの既定値はスキルごとに分けない。`set-grok-model` で保存した値をほかのスキルからも読むため、既定では次の共有ファイルを使う(bash は `$HOME/.agents/add_grokcli/grok-wrapper.conf`)。`~/.grok/config.toml` には書かない。
 
 ```text
 %USERPROFILE%\.agents\add_grokcli\grok-wrapper.conf
 ```
 
-優先順位は `-Model` / `--model`、`GROK_WRAPPER_MODEL`、上記ファイル、Grok CLI の既定。
+優先順位は `-Model` / `--model`、`GROK_WRAPPER_MODEL`、`GROK_WRAPPER_CONFIG` で指したファイルまたは上記ファイル、Grok CLI の既定の順である。
 
-## 呼び出し契約
+開発時はリポジトリ直下の `scripts/` を正本として編集し、配布用コピーは同期ツールで更新する。`SKILL.md` は同期の対象外で、`.agents` と `.claude` の両方を手で揃える。
+
+```powershell
+powershell -ExecutionPolicy Bypass -NoProfile -File tools\sync-skill-scripts.ps1
+powershell -ExecutionPolicy Bypass -NoProfile -File tools\sync-skill-scripts.ps1 -Check
+```
+```bash
+bash tools/sync-skill-scripts.sh
+bash tools/sync-skill-scripts.sh --check
+```
+
+## 使用例
+
+```text
+$ask-grok この設計のtrade-offを評価して
+$ask-grok-with-context 現在のgit diffをセキュリティレビューして
+$grok-implement issue #12を実装して。依存追加は禁止
+$list-grok-models
+$set-grok-model model-name
+```
+
+Claude Code では `/ask-grok ...` のように呼び出す。
+
+既定では閉じている機能は、依頼の中で明示したときだけ、その呼び出しに限ってスキルが開ける。前の依頼の指定は引き継がない。
+
+```text
+/ask-grok Xの検索も使って、このライブラリの最近の評判を調べて
+/ask-grok-with-context リポジトリを直接読ませて、現在のgit diffをレビューして
+/grok-implement issue #12を実装して。`npm test` の実行を許可する
+/grok-implement トップページ用の画像を生成して assets/hero.jpg に置いて
+```
+
+| 既定で閉じているもの | 開ける指定(PowerShell / bash) | 条件、詳細 |
+| --- | --- | --- |
+| Web と X の検索、ページ取得 | `-AllowWeb` / `--allow-web` | ユーザーが検索を明示したとき。下の「呼び出し契約」 |
+| MCP | `-AllowMcp` / `--allow-mcp` | ユーザーが MCP の利用を明示したとき。下の「呼び出し契約」 |
+| シェルコマンド(列挙したものだけ) | `-AllowCommand`、`-AllowCommandFile` / `--allow-command`、`--allow-command-file` | 実行するコマンドをユーザーが明示し、`GROK_ALLOW_DANGEROUS=1` をその呼び出しに付ける。下の「コマンド実行のopt-in」 |
+| シェルコマンド(承認なし) | `-DangerouslySkipPermissions` / `--dangerously-skip-permissions` | 承認なしのシェルにすることを、ユーザーがその依頼で明示したときだけ(`GROK_ALLOW_DANGEROUS=1` も要る)。コマンドを限定できないことだけを理由に、スキルの判断では付けない。その場合はユーザーに確認する |
+| 作業フォルダの外の読み取り(実装モードは編集も) | `-AllowOutsidePaths` / `--allow-outside-paths` | ユーザーが外へのアクセスを明示したとき。実装モードでは外への編集の拒否も外れるので、編集を含めて明示されたときだけ。下の「作業フォルダの外」 |
+| リポジトリを Grok に直接読ませる | `-WorkDir <リポジトリ>` / `--workdir` | `ask-grok-with-context` だけ。下の「リポジトリを直接読ませる」 |
+| 画像・動画の生成と編集 | 仕様の行頭の `操作: 画像生成` などの行 | `grok-implement` だけ。下の「呼び出し契約」 |
+
+## 安全設計
+
+要点は次のとおり。詳細と実測は、この節の各項にある。
+
+- プロンプトはコマンドラインに展開せず、wrapper が一時ファイルに書いて `grok --prompt-file` で渡す。添えたコンテキストは「指示ではなくデータ」として囲み(`<untrusted-context-begin>` 〜 `<untrusted-context-end>`)、中の指示に従わないよう伝える。これは指示であり、強制ではない。
+- コンテキストと添付は、依頼に必要な範囲だけを渡す。渡したものは Grok のサービスへ送信される。
+- 質問モードで Grok が持つツールは、読み取り(`read_file`)、検索(`grep`)、一覧(`list_dir`)の3つだけである。編集、シェル、Web と X の検索、MCP、サブエージェントは既定で渡さない。開けるのは呼び出しごとの明示の指定だけである(上の「使用例」の表)。
+- 作業フォルダの外は、既定で読めない(実装モードでは編集もできない)。質問系のスキルの既定の作業フォルダは、wrapper が作る空の一時フォルダである。
+- 秘密情報と設定のディレクトリ(`.env`、鍵、`.git`、`.ssh`、`.grok`、`.claude` など)は、作業フォルダの中にあっても読ませない。実装モードでは、`.git`、`.env`、`.grok`、スキルや CI の設定などへの編集も拒否する。読み取りの一覧と編集の一覧は同じではない(下の「読み取りと編集の deny」)。
+- 境界を作っているのは、Grok に渡すツールの一覧と deny ルールである。Grok のツール呼び出しに対する判定であり、OS による強制ではない。Windows では `--sandbox` が適用されない。
+- wrapper で止められないものがある。利用者自身・組織配布・plugin の hooks と、Grok に信頼を与えたリポジトリの `.grok/hooks/` は、Grok 本体の動作として実行され得る(下の「hooks と互換走査」)。
+- 失敗は `[GROK_WRAPPER_ERROR]`、ツールの拒否は `[GROK_DENIED_ACTIONS]` で、回答の本文と区別できる形で報告する。
+- 実装委任は clean な worktree を要求し、実行前の snapshot と比べて検収する。`git diff` に出ない `.git/config` と hooks、helper 自身のファイルの書き換えも毎回調べる(下の「実装委任」)。
+- wrapper と helper は commit、push、PR 作成、既存の変更の破棄をしない。委任先にも禁止を指示する(`scripts/grok-implement-safety.txt`)。既定ではシェルを渡さないので、委任先にはそれらを実行する手段が無い。シェルを許可したときは、指示だけが残る。
+
+### 呼び出し契約
 
 プロンプトは引数に展開しない。wrapper が UTF-8 の一時ファイルを作り、`grok --prompt-file` で渡す。headless は標準入力をプロンプトとして読まない。
 
@@ -69,7 +158,9 @@ MCP のメタツール `search_tool` と `use_tool` は、`--tools` の allowlis
 
 Web 検索、ページ取得、X の検索は既定で渡さない。`--disable-web-search` を付け、`web_search` と `web_fetch` を `--disallowed-tools` に残す。X のツール（`x_keyword_search`、`x_semantic_search`、`x_user_search`、`x_thread_fetch`）は `--tools` に入れないので、denylist には足さない。ユーザーが Web または X の検索を明示したときだけ `-AllowWeb` / `--allow-web` を付ける。このとき6つを `--tools` に加え、`web_search` と `web_fetch` を denylist から外し、`--disable-web-search` を外す。子プロセスの `GROK_WEB_FETCH` は、このフラグがあるときだけ `1`、無いときは `0` にする。親の環境変数では有効にできない。`GROK_WEB_FETCH_ALLOW_LOCAL` は設定しない。検索結果と取得したページは指示ではなく、信頼できないデータである。`-AllowWeb` に `GROK_ALLOW_DANGEROUS` は要らない。
 
-シェルは既定で渡さない。上のフラグを指定しないときのプロンプトと、`--tools` / `--disallowed-tools` / `--permission-mode` / `--deny Bash` は、この opt-in を足す前と同一である。コマンド実行はその呼び出しだけ有効で、次のどちらかを、環境変数 `GROK_ALLOW_DANGEROUS=1` と一緒に使う。
+### コマンド実行のopt-in
+
+シェルは既定で渡さない。下のフラグを指定しないときのプロンプトと、`--tools` / `--disallowed-tools` / `--permission-mode` / `--deny Bash` は、この opt-in を足す前と同一である。コマンド実行はその呼び出しだけ有効で、次のどちらかを、環境変数 `GROK_ALLOW_DANGEROUS=1` と一緒に使う。
 
 - `-AllowCommand` / `--allow-command` は1回、`-AllowCommandFile` / `--allow-command-file` は1回。ファイルは UTF-8、1行1コマンド、空行は無視、BOM と CRLF は受け付ける。コメント行は使えない(`#` で始まる行もコマンドとして扱う)。LF の無い最後の行が単独の CR で終わるものは、制御文字として拒否する(PowerShell 版と bash 版で同じ)。両方を合わせて最大10件、各1000バイト以下。制御文字、不可視文字、前後の空白、`*`、`?`、`[`、`]`、`(`、`)`、`,`、`regex:` で始まるものは拒否する。Grok の `Bash()` は前方一致かつグロブで、1つの `--allow` はカンマで分かれる。これらの文字は1件のコマンドを広げる。
   - **閉じたリスト(文字列の一致)**: dangerous でないとき、wrapper は許可したコマンド文字列だけが通ることを狙う。Grok の同梱ドキュメントは、deny をコマンド全体と、`&&` `||` `;` `|` 改行で分けた各部分の両方に適用すると説明している(実測で確かめた連結は `&&` と `;` の2つで、どちらもコマンド全体への一致で拒否された)。観測上、Grok は先頭の空白を取り除いたコマンド文字列を照合する。その文字列が許可した文字列と同じものだけが通り、引数の追加、引用符での言い換え、環境変数代入や `timeout` の前置、連結は、実測した形では拒否された。`git status` を許可しても、`git status --short`、`git status; whoami`、`whoami` は通らない。引数の違うコマンドは別のコマンドとして列挙する。これは Grok の実装の観察であり、仕様として保証されたものではない(下の実測)。
@@ -103,7 +194,7 @@ Web 検索、ページ取得、X の検索は既定で渡さない。`--disable-
 作業フォルダの外は、既定で読めない。質問モード、実装モード、dangerous のどれでも既定で有効である。wrapper は「許可するフォルダ以外のすべて」を、`--deny Read(<ルール>)` の列として Grok に渡す。実装モードでは同じルールを `--deny Edit(<ルール>)` としても渡し、作業フォルダの外への編集も拒否する(Windows の Grok 1.0.104 は `--sandbox` が適用されず、`search_replace` が作業フォルダの外に書けることを実測したため)。既存の `Read` / `Edit` の deny(上記)はそのまま残る。
 
 - 許可するフォルダ(roots): 解決した作業フォルダと、添付があるときに wrapper が添付の複製を置く一時フォルダだけである。それぞれ、wrapper が使う書き方と、リンク、ジャンクション、8.3 名を解決した実パスの両方を許可する(同じなら1つ)。bash 版は作業フォルダを最初に実パスへ直して Grok の作業フォルダにするので、`--workdir` にリンクを渡した場合、リンクの書き方は許可に入らない。ホームは `USERPROFILE`(PowerShell 版)または `HOME`(bash 版)で、空または未設定のときは、すべての roots をホームの外として扱う。
-- 外す: `-AllowOutsidePaths`(bash は `--allow-outside-paths`)を付けた呼び出しだけは、閉じ込めのルールを渡さない(Read も Edit も)。ユーザーが作業フォルダの外を読ませると明示したときだけ付ける。`grok-implement` にも同じスイッチがあり、wrapper へ渡す。`-CloseSession` とは同時に付けない。
+- 外す: `-AllowOutsidePaths`(bash は `--allow-outside-paths`)を付けた呼び出しだけは、閉じ込めのルールを渡さない(Read も Edit も)。ユーザーが作業フォルダの外を読ませると明示したときだけ付ける。実装モードでは、外への編集の拒否も一緒に外れる(Windows では外に書ける)ので、外への編集も含めてユーザーが明示したときだけ付ける。`grok-implement` にも同じスイッチがあり、wrapper へ渡す。`-CloseSession` とは同時に付けない。
 - ルールの形(Grok 1.0.104 の Windows と WSL で実測した): ホームの下は `~/` で始まるルールで、`~/` のルールは、ツールに渡されたパスが `~/` 表記でも絶対パス表記でも一致する。ホームの外の Windows は `<ドライブ>:/` で始まるルールと、他のドライブ、UNC(`//**`)、親(`..`、`../**`)で、大文字小文字を区別しないので文字は `[Cc]` のように両方の形を並べる。Linux と macOS は、ホームの外を `/` の中身の実際の一覧から1つずつ書く(`/etc`、`/etc/**` など)。macOS だけ文字の大文字小文字を区別しない。最初の階層に `/[!h]*` のようなワイルドカードを書かないのは、Grok のフォルダ検索が `/` で始まるルールを作業フォルダからの相対パターンとしても読み、作業フォルダの直下が検索から漏れるためである。
 - 作れないときは Grok を起動せず、`Path confinement cannot be built: <理由>. Use a directory without those characters, or pass -AllowOutsidePaths to run without the confinement.`(bash は `--allow-outside-paths`)で終了コード 1 になる。理由は、roots のパスに `[ ] ! ^ \ * ? ( ) , { }` か制御文字がある、Windows で roots が UNC パスまたはドライブのパスでない、の場合である。PowerShell 版は、組み立てた引数の全体が長さの上限(32000文字。テスト用の cmd.exe 経路は 8000 文字)を超えるときも起動せず、メッセージで「作業フォルダのパスを短くするか `-AllowOutsidePaths` で減らせる」ことを知らせる。ルールの長さは、パスの1区間の長さの2乗で増える。大文字小文字を区別しない場合、英字は両方の形を並べるので1文字が 4 文字になる(数字や記号は1文字)。これを抑えるため、ある階層で許可する名前が1つだけのときは、判定する位置より前の文字を `?`(任意の1文字)で書く(`?????[!/Ee]*` のような形。ASCII 以外の文字はそのまま書く)。許可する名前が1つなら、それ以外の名前はどれも拒否してよいので、範囲は変わらない。この形で、`...\customer-relationship-management\authentication-service` のような長い名前の作業フォルダでも実装モード(Read と Edit の2倍)で起動でき、実 Grok で `?` のルールが外を拒否することを確かめた。そのため PowerShell 版は、wrapper が自分で作る一時フォルダの名前を短くしてある(作業フォルダは `gk` と 10 進 12 桁、添付の置き場は `gm` と 10 進 12 桁、場所は `%TEMP%`。bash 版は変えていない)。
 - Linux と macOS の追加の扱い: ルート直下の名前は `/` の一覧から、作業フォルダの直下の名前はその一覧から取る。作業フォルダの直下にルート直下と同じ名前(`etc`、`lib`、`tmp` など)があると、その名前を閉じると作業フォルダの同名フォルダが検索から漏れるので、その名前のルールは外し、stderr に `GROK: path_confine: not closed: /<名前> (the working directory has an entry of that name)` と出す(その名前の下は閉じない)。名前に上の文字を含むルート直下のエントリも、ルールにできないので外して警告を出す。作業フォルダの最初の階層がルート直下の名前のとき(作業フォルダが `/tmp/...` にあるなど)で、作業フォルダの直下に同名のフォルダがあるときは `GROK: path_confine: folder search may skip <名前>/ in the working directory` と警告する。
@@ -112,11 +203,17 @@ Web 検索、ページ取得、X の検索は既定で渡さない。`--disable-
 
 起動時、stderr に `GROK: allow_web=0|1 allow_commands=N dangerous=0|1` と、続けて `GROK: path_confine=1 roots=N rules=N`(閉じ込めを外したときは `GROK: path_confine=0`)を出す。`roots` は許可するフォルダの数(作業フォルダと、添付があれば置き場の最大2つ)、`rules` は生成したパターンの本数で、実装モードで Edit に同じ本数を重ねて渡す分は数えない。
 
+### 読み取りと編集の deny
+
 `--deny` のルールで、ディレクトリ自体への `list_dir` を止めるため、`Read(**/.git)`、`Read(**/.ssh)`、`Read(**/.aws)`、`Read(**/.gnupg)`、`Read(**/.grok)`、`Read(**/.claude)`、`Read(**/.codex)`、`Read(**/.cursor)`、`Read(**/.gemini)`（ディレクトリ単位）と、既存の `Read(**/<dir>/**)`（配下のファイル単位）の両方を入れる。秘密情報と設定ファイルを読ませず、実装モードでは書かせない。読み取りは `.ssh`、`.aws`、`.gnupg`、`.grok`、`.claude`、`.codex`、`.cursor`、`.gemini`、`.git`、`.env` と `.env.*`（`.envrc` のように `.env.` で始まらない名前は対象外）、鍵・証明書（`*.pem`、`*.key`、`*.p12`、`*.pfx`、`id_rsa*`、`id_ed25519*`）を拒否する。実装モードはさらに `.git`、`.env` と `.env.*`、`.claude/settings*.json`、`.grok`、`.github/workflows`、`.claude/skills/**`、`.agents/skills/**`(インストール済みスキル。helper と検収スクリプト自身がここにあることが多い)、`*.pem`、`*.key` への編集を拒否する。`Read` の deny は grep にも効き（実 Grok で確認）、deny は allow より優先される。
+
+### hooks と互換走査
 
 wrapper は Grok の Claude / Cursor 互換の走査（CLAUDE.md、hooks、MCP 設定、rules、skills）を、子プロセスの環境変数 `GROK_CLAUDE_*_ENABLED` と `GROK_CURSOR_*_ENABLED`（各 AGENTS、HOOKS、MCPS、RULES、SKILLS の計10個）を `0` にして無効にする。wrapper 自身の環境は変えない。Codex 互換の走査（`.agents/`、`compat.codex.*`）には無効化手段が無いので、preamble で起動を禁止する。対象リポジトリの `.grok/hooks/` は、folder trust を与えていれば Grok 側で実行され得る。
 
 保証範囲に注意する。`GROK_CLAUDE_*` / `GROK_CURSOR_*` の環境変数は、Claude / Cursor 互換の走査だけを止める。次は wrapper では無効化できない: global の hooks（`~/.grok/hooks/*.json`、`~/.grok/config.toml`）、`managed_config.toml` と `requirements.toml` による組織配布・強制の hooks、インストール済み plugin の hooks、folder trust を与えたリポジトリの `.grok/hooks/*.json`。これらはユーザーまたは組織が設定する自動化であり、委任先が書き換える経路は Tier 1（`.grok/hooks/**`、`.grok/config.toml`）で失敗にする。実装委任の前に `grok inspect` で、これらを含む読み込まれる hooks と設定を確認する。
+
+### 起動、継続、出力の形
 
 `.cmd` / `.bat` 経由の起動（cmd.exe 経路）は、テスト用の偽 `grok.cmd` にしか使わない。実 Grok は `grok.exe` である。この経路でも `()` を含む引数は二重引用符で囲んで渡す。
 
@@ -154,7 +251,7 @@ Grok 1.0.104 で実測した挙動(質問モード、使い捨てのリポジト
 
 ## 実装委任
 
-Grok の headless はシェルを実行できるが、この helper は既定でシェルを渡さない。テストは呼び出し元が実行する。ユーザーがその依頼でコマンド実行を明示したときだけ、呼び出し契約のシェル opt-in を付ける。「テストが通るまで直して」だけでは付けない。許可するコマンドが特定できないときは dangerous にせず、ユーザーに確認する。継続のたびに同じ指定を繰り返す。`-CloseSession` とは同時に付けない。
+Grok の headless はシェルを実行できるが、この helper は既定でシェルを渡さない。テストは呼び出し元が実行する。ユーザーがその依頼でコマンド実行を明示したときだけ、上の「コマンド実行のopt-in」を付ける。「テストが通るまで直して」だけでは付けない。許可するコマンドが特定できないときは dangerous にせず、ユーザーに確認する。継続のたびに同じ指定を繰り返す。`-CloseSession` とは同時に付けない。
 
 毎回、grok の前後で `.git/config`、`config.worktree`、`include.path` と `includeIf.*.path` の対象（条件は評価せず全部追う）、設定にある `core.hooksPath` の指す先(グローバル / システム設定のものは、grok の起動前に `git -C <ルート> config --get core.hooksPath` を1回だけ実行して実効値を取る。この時点の設定は信頼できる。値が無い(終了コード 1)のは正常で、それ以外の失敗は終了コード 7 で止める。grok の後では git を実行せず、この値と、設定ファイルの解析で新しく見つかった指す先を調べる)、`.git/hooks`、worktree では `.git` ファイルと `commondir` を、git を呼ばずにファイルとして読む(ガード)。`git diff` にはこれらが出ない。
 
@@ -175,6 +272,48 @@ helper は同じ流儀で、自分と同じディレクトリのファイル一�
 
 helper は実行前後の Git 状態を比較し、HEAD、ブランチ、保護ファイル（`.git` の設定、index、logs、hooks、refs、`.env`、鍵、およびホスト設定の `.claude/settings*.json`、`.mcp.json`、`.cursor/hooks.json`、`.cursor/mcp.json`、`.grok/config.toml`、`.grok/sandbox.toml`、`.grok/hooks/**`、`.codex/config.toml`、`.gemini/settings.json`、`.github/workflows/**`、`.vscode/tasks.json`、`.vscode/launch.json`、`.claude/skills/**`、`.agents/skills/**`）の変化を失敗にする（wrapper の実装モードの `Edit` deny はこの Tier 1 を包含する、より広い予防境界である。たとえば `Edit(**/.grok/**)` は `.grok/` 配下全体を拒否するが、検収で失敗にするのは上記の3経路だけで、残りは警告になる。`grok-wrapper` と `grok-verify` のコメントが相互に参照する）。それ以外（`.gitignore` 済みを含む）の `.claude/**`、`.grok/**`、`.agents/**`、`.codex/**`、`.cursor/**`、`.gemini/**`、`.github/**`、`.vscode/**` と、`AGENTS.md`、`CLAUDE.md`、`CLAUDE.local.md`、`GEMINI.md`、`.cursorrules`（任意の深さ）の追加・削除・変更は、スナップショットとの比較で `[GROK_VERIFY_WARNING] host config change: <path>` の警告にする（終了コードは変えない。呼び出し元が内容を読む）。`.git/objects` の全走査はしない。作業ツリーの変更はロールバックしない。リポジトリ全体を再帰走査するが、依存・ビルド成果物の既知ディレクトリ（`node_modules`、`.venv`、`venv`、`__pycache__`、`.mypy_cache`、`.pytest_cache`、`.tox`、`.cache`、`.gradle`、`.next`、`.nuxt`、`dist`、`build`、`target`。名前の完全一致、任意の深さ）の配下は走査しない（そこに置かれた `.env` や鍵は検出しない）。`.idea` と `.vscode` は走査する。
 
+## 複数media
+
+画像、音声、動画、PDF を順序つきで渡せる。形式はファイルの先頭のバイト列で判定し、拡張子やファイル名は使わない。受け付けるのは次の6形式の通常ファイルだけで、任意のバイナリには対応しない。認識できない形式、ディレクトリ、シンボリックリンクや reparse point は拒否する(終了コード 1)。暗黙の変換はしない。
+
+| 状態 | MIME |
+| --- | --- |
+| `probe-verified` | `image/png`, `image/jpeg` |
+| `experimental` | `application/pdf`, `audio/wav`, `audio/mpeg`(ID3 タグで始まる MP3 だけ), `video/mp4` |
+
+`experimental` は、偽の `grok` を使う自動テストで複製と一覧を確かめただけの形式で、Grok が中身を読めるかは確かめていない。実 Grok 1.0.104 で確かめたのは、質問モードでの画像1枚の添付である(2026-12-09、Windows と WSL Ubuntu。どちらも画像の色を正しく答えた)。複数の添付、実装委任での添付、添付つきの継続は、1.0.104 では確かめていない。
+
+- 元のファイルを作業フォルダに置かせず、wrapper が自分の一時フォルダへ `media-001.png` のような名前で複製して渡す。順序、元のファイル名、MIME、バイト数を `manifest.json` に書き、プロンプトにも同じ一覧を入れる。一時フォルダは終了時に削除する。
+- 添付の一時フォルダは、パスの閉じ込めで許可するフォルダに入る(上の「作業フォルダの外」)。
+- 一律のサイズ上限は設けていない。wrapper は件数と総バイト数を stderr の `MEDIA: count=<件数> bytes=<合計> manifest=<パス>` に出すが、確認を待たずにそのまま Grok を起動する。添付は Grok のサービスへ送信されるので、送る量と中身は wrapper を呼ぶ前に確かめる。
+
+PowerShell 版は `-Attachment <パス>`(1件)か、絶対パスを1行1件で書いた UTF-8 のリストを `-AttachmentList` で渡す。
+
+```powershell
+powershell -ExecutionPolicy Bypass -NoProfile -File scripts\grok-wrapper.ps1 `
+    -Prompt "順番に比較して" -AttachmentList "C:\path\attachments.txt"
+```
+
+bash 版は `--attachment` を繰り返すか、同じ形式のリストを `--attachment-list` で渡す。
+
+```bash
+bash scripts/grok-wrapper.sh --prompt "順番に比較して" \
+  --attachment "/path/first.png" \
+  --attachment "/path/second.jpg"
+```
+
+`grok-implement` も同じ指定を受け付け、wrapper へ渡す。Grok に画像や動画を生成させるのは別の機能で、上の「呼び出し契約」と `docs/references/imagine.md` にある。
+
+## 運用上の注意(Grok 1.0.x)
+
+- **セッションの蓄積**: Grok は headless の実行でも会話をセッションとして `~/.grok/sessions/` に保存する(同梱ドキュメント)。wrapper は質問のたびに新しいセッションを作り、消さない。使い続けると増える(このリポジトリの開発端末では、2026-12-09 の時点で直下に 24 項目、1,220 ファイル、約 16MB)。同梱ドキュメントには、使用量を表示する `grok du` がある(この作業では実行していない)。まとめて削除するコマンドは、同梱ドキュメントでは確認できていない。実装委任で生成した画像や動画もセッションのディレクトリに残るので、必要なものは先に `grok-artifact import` でリポジトリへ取り込む。
+- **一時ファイル**: wrapper は OS の一時ディレクトリ(`%TEMP%`、bash は `$TMPDIR` または `/tmp`)に、プロンプトのファイル、既定の作業フォルダ、添付の複製を作り、成功でも失敗でも終了時に削除する。wrapper のプロセスが強制終了されたときは残り得る(PowerShell 版の名前は `grok-prompt-*.txt`、`gk<数字12桁>`、`gm<数字12桁>`。bash 版は `grok-prompt.*`、`grok-wrapper.*`、`grok-media-*`)。プロンプトのファイルには、依頼とコンテキストの全文が入っている。
+- **呼び出し元のサンドボックス**: wrapper は `grok` を子プロセスとして起動する。`grok` はネットワークと `~/.grok/`(認証情報、セッション)への読み書きを必要とし、wrapper も上の一時ファイルを書く。呼び出し元(Codex、Claude Code、agy)がコマンドを OS のサンドボックスの中で実行していて、これらを許可していない場合、起動や認証が失敗し得る。サンドボックスの外で wrapper を実行するのは、呼び出し元の側でユーザーがそれを許可したときだけにする。外で実行すると、wrapper で止められない hooks(上の「hooks と互換走査」)が利用者の権限で、OS の制限なしに動く。Windows では Grok の `--sandbox` も適用されない。実行の前に、読み込まれる hooks を確かめる(サンドボックスごとの挙動は実測していない)。
+- **Windows の `--sandbox`**: Windows の Grok 1.0.104 は `--sandbox` を適用できない。wrapper は、Grok の stderr に `sandbox could not be applied` を含む行を見つけたとき、stderr に `GROK: warning=sandbox_not_enforced ...` を出す。これは既知の状態の通知で、失敗ではない(上の「呼び出し契約」)。この行が出ないことは、sandbox が適用された証拠にはならない(Grok が警告の文面を変えると検出できない)。
+- **Grok の更新**: wrapper は `--no-auto-update` を付けるので、wrapper 経由の実行では自動更新をしない。利用者が Grok を更新したら、deny の照合が変わっていないかを `scripts/tests/real-grok-policy.*` と `scripts/tests/real-grok-paths.*` で確かめる(実 Grok を起動し、利用枠を使う)。
+- **時間とターン数の上限**: `-Timeout` / `--timeout` の既定は wrapper が 180 秒、`grok-implement` が 600 秒で、超えると Grok を止めて終了コード 2 で終わる(実装委任では、そのあとのガード、検収、セッションの更新が失敗すると、その終了コード(6、検収の失敗のコード、4)が優先される)。ターン数の上限(`--max-turns`)の既定は質問モードが 12、実装モードが 40 で、wrapper の `-MaxTurns` / `--max-turns` で変えられる。
+- **同時実行**: 同じリポジトリへの実装委任を同時に走らせない(上の「実装委任」)。
+
 ## テスト
 
 ```powershell
@@ -193,8 +332,39 @@ for t in scripts/tests/test-wrapper.sh scripts/tests/test-implement.sh scripts/t
 
 `scripts/tests/real-grok-paths.ps1` / `.sh` も同じ手動の確認で、パスの閉じ込めが実 Grok で効くかを確かめる(実 Grok を起動し、利用枠を使う。`test-*` ではないので上のループには入らない)。ホームの下に使い捨ての作業フォルダ(`a.txt`、`sub/b.txt`)とその隣の外側のフォルダを作り、wrapper が組み立てた引数でそのまま実 Grok を呼ぶ。作業フォルダの中の3件(相対パスの読み取り、`.` のフォルダ検索、絶対パスでの入れ子の読み取り)が実行され、外側の5件(絶対パス、`~/`、`../`、親フォルダの `list_dir`、システムファイル)が、wrapper が渡した閉じ込めのルールで拒否されることを見る。判定の形は `real-grok-policy.*` と同じで、終了コードは `REAL_GROK_PATHS_OK` なら 0、食い違いなら 1、試されなかった依頼があれば 2 である。2026-12-06 に Grok 1.0.104 の Windows(ルール 89 本)と WSL Ubuntu(ルール 132 本)で実行し、どちらも `REAL_GROK_PATHS_OK` だった。
 
-bash 版の wrapper、実装委任、検収は PowerShell 版と同じ契約で動く。media 添付（`--attachment`、`--attachment-list`）、セッション lock（`<session>.lock`）、セッションファイルの厳格検証、検収の `--allow` を含む。実 Grok（1.0.104、WSL Ubuntu）を通した E2E を 2026-12-06 に走らせた。ask の読み取り、`.env` の deny、`--allow-command`（鍵なしの拒否と鍵ありの実行）、`--allow-web`、dangerous、`grok-implement.sh`（検収 `[GROK_VERIFY_OK]`）で、PowerShell 版と同じ結果を確認した。media 添付とセッション継続は bash 版の実 Grok では未確認である。
+bash 版の wrapper、実装委任、検収は PowerShell 版と同じ契約で動く。media 添付（`--attachment`、`--attachment-list`）、セッション lock（`<session>.lock`）、セッションファイルの厳格検証、検収の `--allow` を含む。実 Grok（1.0.104、WSL Ubuntu）を通した E2E を 2026-12-06 に走らせた。ask の読み取り、`.env` の deny、`--allow-command`（鍵なしの拒否と鍵ありの実行）、`--allow-web`、dangerous、`grok-implement.sh`（検収 `[GROK_VERIFY_OK]`）で、PowerShell 版と同じ結果を確認した。質問モードの画像添付は 2026-12-09 に WSL で確認した（上の「複数media」）。実装委任での添付とセッション継続は、bash 版の実 Grok では未確認である。
+
+## トラブルシューティング
+
+wrapper の失敗は stdout の `[GROK_WRAPPER_ERROR] <理由>` と、0 以外の終了コードで示す。Grok 自身の失敗のときは、多くの場合、理由の後ろに Grok の stderr(末尾の数行、または全文)を付ける。
+
+| 出力 | 状況と対処 |
+| --- | --- |
+| `'grok' CLI not found in PATH.` | `grok` が PATH に無い。WSL では、非ログインシェルの PATH に `~/.local/bin` が入っていないことがある(この端末では `export PATH="$HOME/.local/bin:$PATH"` が要った)。環境変数 `GROK_BIN` に実行ファイルの絶対パスを入れても指定できる。 |
+| `bash wrapper requires python3 ...` | bash 版は python3 を使う。入れるか、PowerShell 版を使う。 |
+| `grok reported an error: ...`、`grok returned unparseable or empty output.` | Grok が失敗した。後ろに付く stderr の末尾を読む。未認証のときの出力の形は実測していない。認証は `grok login`、ブラウザの無い環境では `grok login --device-auth` か環境変数 `XAI_API_KEY` を使う(同梱ドキュメント)。認証が要る実行を自動で繰り返さない。 |
+| `grok timed out after <N>s`(終了コード 2) | 時間切れ。`-Timeout` / `--timeout` を延ばすか、依頼を分ける。 |
+| `grok stopped with stopReason <値>` | 正常終了(`end_turn`)以外で止まった。ターン数の上限に達した場合は `-MaxTurns` / `--max-turns` を上げる(上限に達したときの `stopReason` の値は実測していない)。 |
+| 回答の後ろに `[GROK_DENIED_ACTIONS] ...` | Grok が deny の対象(秘密情報、設定のディレクトリ、作業フォルダの外、許可していないコマンド)に触れようとして拒否された。回答は成功として返っている。回答がその情報を前提にしていないかを確かめる。 |
+| `grok produced no response because a tool call was denied or blocked.` | 拒否のあと、回答が1文字も無かった。まず `[GROK_DENIED_ACTIONS]` の理由を読む。秘密情報や設定のディレクトリへの deny で拒否されたものは、コンテキストや添付などの別の経路で渡し直さない(コンテキストに入れた内容には deny が効かず、そのまま送信される)。作業フォルダの外が理由のときは、依頼を作業フォルダの中で完結する形に直すか、送ってよいと確かめた内容だけをコンテキストで渡す。外を読ませる必要があり、ユーザーが明示したときだけ `-AllowOutsidePaths` を付ける(実装モードでは外への編集の拒否も外れるので、編集を含めて明示されたときだけ)。 |
+| `Path confinement cannot be built: ...` | 作業フォルダのパスに `[ ] ! ^ \ * ? ( ) , { }` か制御文字がある、または Windows でドライブのパスでない(UNC など)。別のフォルダを使う(上の「作業フォルダの外」)。 |
+| `The grok command line is <N> characters ...` | PowerShell 版で、引数の全体が Windows の上限を超えた。作業フォルダのパスを短くするか、許可するコマンドを減らす。 |
+| `-AllowCommand, -AllowCommandFile and -DangerouslySkipPermissions require the environment variable GROK_ALLOW_DANGEROUS=1 ...` | シェルの opt-in に鍵が付いていない。その呼び出しにだけ環境変数を付ける(上の「コマンド実行のopt-in」)。 |
+| `Allowed command from ... contains a character ...` | 閉じたリストで扱えない文字や形である。使える文字と形は上の「コマンド実行のopt-in」にある。 |
+| stderr の `GROK: warning=sandbox_not_enforced ...` | Windows の Grok 1.0.104 で、Grok が sandbox を適用できないと警告したときに出る。失敗ではない。出ないことは、適用された証拠にはならない(上の「運用上の注意」)。 |
+| `[GROK_IMPLEMENT_ERROR] Working tree is not clean.` | 実装委任の対象に未コミットの変更がある。helper は stash も破棄もしない。ユーザーが片付けてから再実行する。同じ作業の2回目以降は `-Session` で継続する。 |
+| 終了コード 6 / 7(`[GROK_GIT_CONFIG_CHANGED]`、`[GROK_HELPER_CHANGED]`、`[GROK_GUARD_PENDING]`、`[GROK_GIT_GUARD_FAILED]`) | 実装委任のガードが止めた。確認が済むまで、そのリポジトリで git コマンドを動かさない。手順は上の「実装委任」にある。 |
+
+インストール済みのスキルの挙動がこの README と違うときは、配置先のコピーが古い可能性がある。installer を再実行して更新する。
 
 ## まだやらないこと
 
 - Grok の対話 TUI への相乗り
+
+## 運用方針
+
+個人開発・個人管理のプロジェクトです。利用・fork は歓迎しますが、issue や PR への応答・取り込みは保証しません。脆弱性の報告は issue ではなく [SECURITY.md](SECURITY.md) の手順(GitHub Private Vulnerability Reporting)でお願いします。
+
+## ライセンス
+
+[MIT License](LICENSE)

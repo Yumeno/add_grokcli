@@ -32,6 +32,6 @@ A shell opt-in can run commands, including code the callee wrote. The allow list
 
 ## サポート範囲 / Supported Versions
 
-最新の main ブランチのみをサポートします。動作確認済みの自動テストは PowerShell 版です。
+最新の main ブランチのみをサポートします。自動テストは PowerShell 版と bash 版の両方にあります(偽の `grok` を使い、実 Grok は起動しません)。
 
-Only the latest main branch is supported. The automated tests cover the PowerShell implementation.
+Only the latest main branch is supported. The automated tests cover both the PowerShell and the bash implementations (with a fake `grok`; they do not start the real Grok).
