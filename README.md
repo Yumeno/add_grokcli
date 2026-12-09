@@ -347,7 +347,7 @@ wrapper の失敗は stdout の `[GROK_WRAPPER_ERROR] <理由>` と、0 以外�
 | `'grok' CLI not found in PATH.` | `grok` が PATH に無い。WSL では、非ログインシェルの PATH に `~/.local/bin` が入っていないことがある(この端末では `export PATH="$HOME/.local/bin:$PATH"` が要った)。環境変数 `GROK_BIN` に実行ファイルの絶対パスを入れても指定できる。 |
 | `bash wrapper requires python3 ...` | bash 版は python3 を使う。入れるか、PowerShell 版を使う。 |
 | `grok reported an error: ...`、`grok returned unparseable or empty output.` | Grok が失敗した。後ろに付く stderr の末尾を読む。未認証のときの出力の形は実測していない。認証は `grok login`、ブラウザの無い環境では `grok login --device-auth` か環境変数 `XAI_API_KEY` を使う(同梱ドキュメント)。認証が要る実行を自動で繰り返さない。 |
-| `grok timed out after <N>s`(終了コード 2) | 時間切れ。`-Timeout` / `--timeout` を延ばすか、依頼を分ける。 |
+| `grok timed out after <N>s`(終了コード 2) | 時間切れ。`-Timeout` / `--timeout` を延ばすか、依頼を分ける。リポジトリを直接読ませていたときは、再実行の前に前後比較を行い、変化があれば再実行せずに報告する(`ask-grok-with-context` の SKILL.md の「失敗したとき」)。 |
 | `grok stopped with stopReason <値>` | 正常終了(`end_turn`)以外で止まった。ターン数の上限に達した場合は、wrapper を直接呼ぶ質問系では `-MaxTurns` / `--max-turns` を上げる(`grok-implement` の helper にはこの引数が無い。上限に達したときの `stopReason` の値は実測していない)。 |
 | 回答の後ろに `[GROK_DENIED_ACTIONS] ...` | Grok が deny の対象(秘密情報、設定のディレクトリ、作業フォルダの外、許可していないコマンド)に触れようとして拒否された。回答は成功として返っている。回答がその情報を前提にしていないかを確かめる。 |
 | `grok produced no response because a tool call was denied or blocked.` | 拒否のあと、回答が1文字も無かった。まず `[GROK_DENIED_ACTIONS]` の理由を読む。秘密情報や設定のディレクトリへの deny で拒否されたものは、コンテキストや添付などの別の経路で渡し直さない(コンテキストに入れた内容には deny が効かず、そのまま送信される)。作業フォルダの外が理由のときは、依頼を作業フォルダの中で完結する形に直すか、送ってよいと確かめた内容だけをコンテキストで渡す。質問系で外を読ませる必要があり、ユーザーが明示したときだけ `-AllowOutsidePaths` を付ける。リポジトリを直接読ませる使い方と実装委任では付けず、送ってよいと確かめた外の内容をテキスト(実装委任では仕様か添付)で渡す。 |
