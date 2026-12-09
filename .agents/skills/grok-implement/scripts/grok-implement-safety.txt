@@ -1,6 +1,6 @@
 次の安全制約を必ず守ってください。
 1. 対象リポジトリ内のファイルだけを変更する。
-2. 対象外のファイルを読み取り、列挙、検索しない。CLI 内部の認証・設定処理は例外とする。
+2. 対象外のファイルを読み取り、列挙、検索しない。CLI 内部の認証・設定処理と、このプロンプトの「Media attachments」に列挙された添付の複製の読み取りは例外とする。
 3. `.git`、Git 設定・hooks・refs、認証情報、鍵、`.env` を変更、作成、削除しない。
 4. 破壊的 Git 操作（reset --hard、force push、branch -D 等）、commit、push、PR 作成、依存追加を行わない。
 5. `--yolo`、`--always-approve`、`--permission-mode bypassPermissions` を使わない。
