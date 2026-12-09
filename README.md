@@ -127,7 +127,7 @@ Claude Code では `/ask-grok ...` のように呼び出す。
 | MCP | `-AllowMcp` / `--allow-mcp` | ユーザーが MCP の利用を明示したとき。下の「呼び出し契約」 |
 | シェルコマンド(列挙したものだけ) | `-AllowCommand`、`-AllowCommandFile` / `--allow-command`、`--allow-command-file` | 実行するコマンドをユーザーが明示し、`GROK_ALLOW_DANGEROUS=1` をその呼び出しに付ける。下の「コマンド実行のopt-in」 |
 | シェルコマンド(承認なし) | `-DangerouslySkipPermissions` / `--dangerously-skip-permissions` | 承認なしのシェルにすることを、ユーザーがその依頼で明示したときだけ(`GROK_ALLOW_DANGEROUS=1` も要る)。コマンドを限定できないことだけを理由に、スキルの判断では付けない。その場合はユーザーに確認する |
-| 作業フォルダの外の読み取り(実装モードは編集も) | `-AllowOutsidePaths` / `--allow-outside-paths` | 質問系では、ユーザーが外を読ませると明示したとき。実装委任では、外を読ませる・編集させるためには使わない(委任先への指示は変わらない)。閉じ込めのルールを作れず、閉じ込めなしで動かすことをユーザーが了解したときだけ。下の「作業フォルダの外」 |
+| 作業フォルダの外の読み取り(実装モードは編集も) | `-AllowOutsidePaths` / `--allow-outside-paths` | 質問系では、ユーザーが外を読ませると明示したとき(リポジトリを直接読ませる使い方では付けない。次の行)。実装委任では、外を読ませる・編集させるためには使わない(委任先への指示は変わらない)。閉じ込めのルールを作れず、閉じ込めなしで動かすことをユーザーが了解したときだけ。下の「作業フォルダの外」 |
 | リポジトリを Grok に直接読ませる | `-WorkDir <リポジトリ>` / `--workdir` | `ask-grok-with-context` だけ。この使い方では、同じ依頼で求められても、シェルコマンド、MCP、作業フォルダの外の指定は一緒に渡さない(Web と X の検索だけは、ユーザーが求めたとき渡す)。下の「リポジトリを直接読ませる」 |
 | 画像・動画の生成と編集 | 仕様の行頭の `操作: 画像生成` などの行 | `grok-implement` だけ。下の「呼び出し契約」 |
 
@@ -144,7 +144,7 @@ Claude Code では `/ask-grok ...` のように呼び出す。
 - wrapper で止められないものがある。利用者自身・組織配布・plugin の hooks と、Grok に信頼を与えたリポジトリの `.grok/hooks/` は、Grok 本体の動作として実行され得る(下の「hooks と互換走査」)。
 - 失敗は `[GROK_WRAPPER_ERROR]`、ツールの拒否は `[GROK_DENIED_ACTIONS]` で、回答の本文と区別できる形で報告する。
 - 実装委任は clean な worktree を要求し、実行前の snapshot と比べて検収する。`git diff` に出ない `.git/config` と hooks、helper 自身のファイルの書き換えも毎回調べる(下の「実装委任」)。
-- wrapper と helper は commit、push、PR 作成、既存の変更の破棄をしない。委任先にも禁止を指示する(`scripts/grok-implement-safety.txt`)。既定ではシェルを渡さないので、委任先にはそれらを実行する手段が無い。シェルを許可したときは、指示だけが残る。
+- wrapper と helper は commit、push、PR 作成、既存の変更の破棄をしない。委任先にも禁止を指示する(`scripts/grok-implement-safety.txt`)。既定ではシェルを渡さないので、委任先に渡すツールの中には、それらを実行する手段が無い(hooks が動かすコマンドは別である。上の項)。シェルを許可したときは、指示だけが残る。
 
 ### 呼び出し契約
 
@@ -194,7 +194,7 @@ Web 検索、ページ取得、X の検索は既定で渡さない。`--disable-
 作業フォルダの外は、既定で読めない。質問モード、実装モード、dangerous のどれでも既定で有効である。wrapper は「許可するフォルダ以外のすべて」を、`--deny Read(<ルール>)` の列として Grok に渡す。実装モードでは同じルールを `--deny Edit(<ルール>)` としても渡し、作業フォルダの外への編集も拒否する(Windows の Grok 1.0.104 は `--sandbox` が適用されず、`search_replace` が作業フォルダの外に書けることを実測したため)。既存の `Read` / `Edit` の deny(上記)はそのまま残る。
 
 - 許可するフォルダ(roots): 解決した作業フォルダと、添付があるときに wrapper が添付の複製を置く一時フォルダだけである。それぞれ、wrapper が使う書き方と、リンク、ジャンクション、8.3 名を解決した実パスの両方を許可する(同じなら1つ)。bash 版は作業フォルダを最初に実パスへ直して Grok の作業フォルダにするので、`--workdir` にリンクを渡した場合、リンクの書き方は許可に入らない。ホームは `USERPROFILE`(PowerShell 版)または `HOME`(bash 版)で、空または未設定のときは、すべての roots をホームの外として扱う。
-- 外す: `-AllowOutsidePaths`(bash は `--allow-outside-paths`)を付けた呼び出しだけは、閉じ込めのルールを渡さない(Read も Edit も)。質問系のスキルでは、ユーザーが作業フォルダの外を読ませると明示したときだけ付ける。`grok-implement` にも同じスイッチがあり wrapper へ渡すが、位置づけが違う。
+- 外す: `-AllowOutsidePaths`(bash は `--allow-outside-paths`)を付けた呼び出しだけは、閉じ込めのルールを渡さない(Read も Edit も)。質問系のスキルでは、ユーザーが作業フォルダの外を読ませると明示したときだけ付ける(リポジトリを直接読ませる使い方では、明示されても、ルールを作れないときも付けない。下の「リポジトリを直接読ませる」)。`grok-implement` にも同じスイッチがあり wrapper へ渡すが、位置づけが違う。
   - 実装委任で外れるのは、ツール側の拒否だけである(外への編集の拒否も一緒に外れ、Windows では外に書けるようになる)。helper が委任先に渡す指示(`scripts/grok-implement-safety.txt` の第1項「対象リポジトリ内のファイルだけを変更する」、第2項「対象外のファイルを読み取り、列挙、検索しない」。例外は CLI 内部の認証・設定処理と、wrapper が列挙した添付の複製だけ)は、付けても変わらない。
   - そのため実装委任では、外を読ませる・編集させるための機能ではない。下のとおりルールを作れないときに、閉じ込めなしで動かすための逃げ道である。リポジトリを別のパスに置くこともできず、ユーザーがその依頼で了解したときだけ使う。スキルの判断では付けない。
   - 実装委任で外の資料が要るときは、テキストを仕様に入れるか、添付で渡す。外のファイルを編集させたいときは、そのリポジトリを対象にして委任する。
@@ -215,7 +215,7 @@ Web 検索、ページ取得、X の検索は既定で渡さない。`--disable-
 
 wrapper は Grok の Claude / Cursor 互換の走査（CLAUDE.md、hooks、MCP 設定、rules、skills）を、子プロセスの環境変数 `GROK_CLAUDE_*_ENABLED` と `GROK_CURSOR_*_ENABLED`（各 AGENTS、HOOKS、MCPS、RULES、SKILLS の計10個）を `0` にして無効にする。wrapper 自身の環境は変えない。Codex 互換の走査（`.agents/`、`compat.codex.*`）には無効化手段が無いので、preamble で起動を禁止する。対象リポジトリの `.grok/hooks/` は、folder trust を与えていれば Grok 側で実行され得る。
 
-保証範囲に注意する。`GROK_CLAUDE_*` / `GROK_CURSOR_*` の環境変数は、Claude / Cursor 互換の走査だけを止める。次は wrapper では無効化できない: global の hooks（`~/.grok/hooks/*.json`、`~/.grok/config.toml`）、`managed_config.toml` と `requirements.toml` による組織配布・強制の hooks、インストール済み plugin の hooks、folder trust を与えたリポジトリの `.grok/hooks/*.json`。これらはユーザーまたは組織が設定する自動化であり、委任先が書き換える経路は Tier 1（`.grok/hooks/**`、`.grok/config.toml`）で失敗にする。実装委任の前に `grok inspect` で、これらを含む読み込まれる hooks と設定を確認する。見つけたときの扱い(内容をユーザーへ伝える。ユーザー自身が管理するリポジトリと確認できないときは、委任の前に確かめる)は `grok-implement` の SKILL.md の「hooks と設定の確認」にある。
+保証範囲に注意する。`GROK_CLAUDE_*` / `GROK_CURSOR_*` の環境変数は、Claude / Cursor 互換の走査だけを止める。次は wrapper では無効化できない: global の hooks（`~/.grok/hooks/*.json`、`~/.grok/config.toml`）、`managed_config.toml` と `requirements.toml` による組織配布・強制の hooks、インストール済み plugin の hooks、folder trust を与えたリポジトリの `.grok/hooks/*.json`。これらはユーザーまたは組織が設定する自動化である。このうち対象リポジトリの中のもの（`.grok/hooks/**`、`.grok/config.toml`）を委任先が書き換えたときは、検収の Tier 1 で失敗にする（リポジトリの外にある hooks と設定は、検収の対象外である）。実装委任の前に `grok inspect` で、これらを含む読み込まれる hooks と設定を確認する。見つけたときの扱い(内容をユーザーへ伝える。ユーザー自身が管理するリポジトリと確認できないときは、委任の前に確かめる)は `grok-implement` の SKILL.md の「hooks と設定の確認」にある。
 
 ### 起動、継続、出力の形
 
@@ -341,6 +341,8 @@ bash 版の wrapper、実装委任、検収は PowerShell 版と同じ契約で�
 ## トラブルシューティング
 
 wrapper の失敗は stdout の `[GROK_WRAPPER_ERROR] <理由>` と、0 以外の終了コードで示す。Grok 自身の失敗のときは、多くの場合、理由の後ろに Grok の stderr(末尾の数行、または全文)を付ける。
+
+下の表で再実行を伴う対処(時間やターン数の上限を上げる、原因を直す)は、同じ依頼につき1回までにする。リポジトリを直接読ませていたときは、どの行でも、再実行の前に前後比較を行い、変化があれば再実行せずに報告する(`ask-grok-with-context` の SKILL.md の「失敗したとき」)。実装委任が途中で止まったときは、変更が作業ツリーに残っている。最初からやり直さず、`-Session` を付けていたなら同じ `-Session` で続け、付けていなかったなら変更の扱いをユーザーが決める。
 
 | 出力 | 状況と対処 |
 | --- | --- |
