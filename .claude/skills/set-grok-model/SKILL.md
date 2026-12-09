@@ -19,4 +19,4 @@ bash "<解決したscripts>/grok-wrapper.sh" --show-model
 bash "<解決したscripts>/grok-wrapper.sh" --set-model "model-name"
 ```
 
-設定先と優先順位をwrapperの出力どおりに報告する。優先順位は引数、`GROK_WRAPPER_MODEL`、bundle共有の `grok-wrapper.conf`、Grok CLIの既定である。
+保存の結果(または現在の設定値)と設定先のパスを、wrapper の出力どおりに報告する。優先順位は wrapper の出力には出ないので、あわせて伝える: 引数(`-Model` / `--model`)、`GROK_WRAPPER_MODEL`、bundle共有の `grok-wrapper.conf`(`GROK_WRAPPER_CONFIG` で場所を変えられる)、Grok CLIの既定の順である。

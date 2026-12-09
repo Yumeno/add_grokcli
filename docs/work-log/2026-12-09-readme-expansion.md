@@ -98,3 +98,12 @@ Codex のレビューは13回で指摘がゼロにならなかった。レビュ
 - G(実装の変更): 実装委任で外を読ませる段が無い。`-AllowOutsidePaths` を付けても、委任先への指示(`grok-implement-safety.txt`)は「対象外を読まない」のままである。スイッチを付けたときに指示を差し替える実装が要る。別の PR にする。
 - 姉妹スキル: agy 版の A、B、C と、Codex 版の A、C は、今回の方針と違う文のままである。姉妹のリポジトリには触っていない。
 - Gemini の Minor のうち未対応: 継続の途中で `grok-artifact import` した生成物の扱い、初回が Grok の起動前に失敗したあとの同じ `-Session` での再実行、PowerShell 5.1 のパイプでのハッシュ(日本語やバイナリが潰れる)、bash 版の実装の細部3件(`HOME` 未設定、`grok-artifact.sh` の `python3` の検査、保護パスの大文字小文字)、README の編集 deny の一覧と実装の差。
+
+### 3回目(`docs/purpose.md` を添えて、リポジトリを直接読ませる方式)
+
+Critical なし、Major 2、Minor 6。指摘の種類が変わり、止まる条件を足す提案は出なかった。前後比較で変化なし。
+
+- Major (1): `grok-implement` の SKILL.md に「以後も」の引き継ぎが無く、README と `docs/purpose.md` と逆だった。足した(環境変数の鍵は、引き継ぐときも呼び出しごとに付ける)。
+- Major (2): `imagine.md` が、すべての画像・動画の仕様に「シェルも実行しない」と書かせていた。コマンド実行の opt-in と一緒に使うと、helper が足す実行許可の追記と正反対になる。生成ファイルの扱いに限る文に直した(正本と同梱コピーの3か所)。
+- Minor(対応): `docs/purpose.md` の階梯の表(画像・動画の段、鍵の要る段の並び、`-WorkDir` のスキル)と「最上段でも残るもの」。`grok-implement` の hooks の確認の対象を `.grok/` 配下に限定。`-Model` の案内を `ask-grok-with-context` と `grok-implement` に追加。閉じた許可リストの `;` と `&&` の説明。`set-grok-model` の報告の書き方。
+- Minor(宿題): 依存追加が一律に禁止で、ユーザーが望んでも開けられない(`grok-implement-safety.txt`、helper の追記、wrapper の preamble の3か所。実装の変更)。保存した既定モデルを解除する手段が無い(実装の変更)。

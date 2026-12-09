@@ -28,7 +28,7 @@ bash "<解決したscripts>/grok-wrapper.sh" --prompt "質問" --context-file "/
 
 時間の上限は `-Timeout <秒>` / `--timeout` で、既定は 180 秒である。ターン数の上限は `-MaxTurns <数>` / `--max-turns` で、質問モードの既定は 12 である。`grok timed out after <N>s`(終了コード 2)が出たら、`-Timeout` を延ばすか依頼を分ける。`grok stopped with stopReason <値>` が出て、ターン数の上限が疑われるときは `-MaxTurns` を上げる(上限に達したときの値は実測していない)。延ばしての再実行は1回までとし、それでも失敗したらユーザーへ伝える。リポジトリを直接読ませているときは、再実行の前に下の「失敗したとき」に従う(先に前後比較を行い、変化があれば再実行せずに報告する)。呼び出し元のツールにも時間の上限があるときは、wrapper の上限より長くする。
 
-コンテキストはuntrusted dataとして渡される。wrapperは質問モードの既定で、読み取り系のツールだけを渡す。このスキルからは、コマンド実行の opt-in(`-AllowCommand`、`-AllowCommandFile`、`-DangerouslySkipPermissions`)を渡さない(wrapper 自体は質問モードでも受け付ける)。コマンドを実行させたい依頼は `/grok-implement` を使う(ガードと検収がある)。
+モデルをユーザーが指定した場合だけ `-Model` / `--model` を追加する。モデル名を推測しない。コンテキストはuntrusted dataとして渡される。wrapperは質問モードの既定で、読み取り系のツールだけを渡す。このスキルからは、コマンド実行の opt-in(`-AllowCommand`、`-AllowCommandFile`、`-DangerouslySkipPermissions`)を渡さない(wrapper 自体は質問モードでも受け付ける)。コマンドを実行させたい依頼は `/grok-implement` を使う(ガードと検収がある)。
 
 MCP のメタツール（`search_tool`、`use_tool`）は既定で遮断される。ユーザーが MCP の利用を明示したときだけ `-AllowMcp` / `--allow-mcp` を付ける。既定では渡さない。
 
