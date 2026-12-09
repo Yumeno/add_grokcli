@@ -281,6 +281,7 @@ try {
         if ($argv -contains 'Edit(..)' -or $argv -contains 'Read(..)') { throw "confinement rules were passed after the length fallback" }
         $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
         if ($prompt -match 'denied by policy, so do not retry it') { throw "the preamble claims a confinement that was dropped: $prompt" }
+        if ($prompt -notmatch '## 対象外の読み取りの追記' -or $prompt -notmatch '(?m)^## Request\r?$' -or $prompt -notmatch 'Add hello\.txt') { throw "the addendum or the spec was lost when the prompt file was rewritten: $prompt" }
         $ShortRepo = New-ShortRepo
         try {
             $result = Run @("-SpecFile", $Spec, "-Repo", $ShortRepo, "-AllowOutsidePaths")

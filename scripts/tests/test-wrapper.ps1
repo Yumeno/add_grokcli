@@ -917,13 +917,15 @@ Bash(git[! ]*)
         $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $long)
         if ($result.Code -ne 1 -or $result.Text -notmatch 'over the limit of 8000' -or $result.Text -notmatch 'with it, reading is not confined') { throw "without the switch it must fail with the hint: $($result.Code) $($result.Text)" }
         Remove-Item -LiteralPath $env:FAKE_ARGS -Force -ErrorAction SilentlyContinue
-        $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $long, "-AllowOutsidePaths")
+        $result = Run-Confined @("-Mode", "implement", "-Prompt", "REQUEST-BODY-MARKER-4242", "-WorkDir", $long, "-AllowOutsidePaths")
         if ($result.Code -ne 0) { throw $result.Text }
         if ($result.Text -notmatch 'GROK: path_confine: edit confinement not built, running without it: the command line would be \d+ characters with it, over the limit of 8000') { throw "warning missing: $($result.Text)" }
         if ($result.Text -notmatch 'GROK: path_confine=0\r?\n' -or $result.Text -match 'edit_confine' -or $result.Text -match 'path_confine=1') { throw "status: $($result.Text)" }
         $argv = Argv
         if ((Get-ConfineRules $argv "Read").Count -ne 0 -or (Get-ConfineRules $argv "Edit").Count -ne 0) { throw "confinement rules were passed" }
         if ($argv -contains 'Edit(..)') { throw "Edit(..) was passed" }
+        $rewritten = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+        if ($rewritten -notmatch '(?m)^## Request\r?$' -or $rewritten -notmatch 'REQUEST-BODY-MARKER-4242') { throw "the request was lost when the prompt file was rewritten: $rewritten" }
         foreach ($fixed in @('Read(**/.env)', 'Edit(**/.env)', 'Edit(**/.git/**)', 'Read(**/.ssh/**)', 'Read(**/.git/**)', 'Edit(**/.grok/**)')) {
             if ($argv -notcontains $fixed) { throw "the fixed deny rule $fixed is gone after the fallback" }
         }
@@ -968,6 +970,19 @@ Bash(git[! ]*)
         $env:GROK_ALLOW_DANGEROUS = "1"
         try {
             $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $long, "-AllowOutsidePaths", "-AllowCommand", ("git " + ("abcdefghij" * 7)))
+        } finally { Remove-Item Env:GROK_ALLOW_DANGEROUS -ErrorAction SilentlyContinue }
+        if ($result.Code -ne 1 -or $result.Text -notmatch 'over the limit of 8000') { throw "expected the length failure: $($result.Code) $($result.Text)" }
+        if ($result.Text -match 'running without it' -or $result.Text -match 'GROK: path_confine') { throw "the warning or a status line was printed although the run did not start: $($result.Text)" }
+        if (Test-Path -LiteralPath $env:FAKE_ARGS) { throw "grok was started" }
+    }
+    Case "path confinement: an unbuildable working directory with -AllowOutsidePaths and a command line that is still too long: no warning and no start" {
+        $env:FAKE_MODE = "success"
+        $bad = Join-Path $Root "dir(x)"
+        New-Item -ItemType Directory -Path $bad -Force | Out-Null
+        Remove-Item -LiteralPath $env:FAKE_ARGS -Force -ErrorAction SilentlyContinue
+        $env:GROK_ALLOW_DANGEROUS = "1"
+        try {
+            $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $bad, "-AllowOutsidePaths", "-AllowCommand", ("git " + ("abcdefghij" * 7)))
         } finally { Remove-Item Env:GROK_ALLOW_DANGEROUS -ErrorAction SilentlyContinue }
         if ($result.Code -ne 1 -or $result.Text -notmatch 'over the limit of 8000') { throw "expected the length failure: $($result.Code) $($result.Text)" }
         if ($result.Text -match 'running without it' -or $result.Text -match 'GROK: path_confine') { throw "the warning or a status line was printed although the run did not start: $($result.Text)" }

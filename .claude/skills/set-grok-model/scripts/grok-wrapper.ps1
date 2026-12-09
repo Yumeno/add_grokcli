@@ -597,6 +597,7 @@ $confineChars = 0
 # With -AllowOutsidePaths in implement mode, reading outside is open and editing outside stays closed: the same rules are
 # built, but passed only as Edit(...). If they cannot be built, the run goes ahead without them, with a warning.
 $editConfine = $false
+$confineWarning = ""
 $confineEnabled = (-not $AllowOutsidePaths) -or ($Mode -eq "implement")
 if ($confineEnabled) {
     try {
@@ -620,7 +621,8 @@ if ($confineEnabled) {
         }
         $confineRules = @()
         $confineRootCount = 0
-        [Console]::Error.WriteLine("GROK: path_confine: edit confinement not built, running without it: " + (($_.Exception.Message) -replace '[\r\n]+', ' '))
+        # Said once the run is known to start (after the command line length check below).
+        $confineWarning = "GROK: path_confine: edit confinement not built, running without it: " + (($_.Exception.Message) -replace '[\r\n]+', ' ')
     }
     foreach ($rule in $confineRules) { $confineChars += $rule.Length + 6 }
 }
@@ -779,6 +781,7 @@ if ($cmdLineLength -gt $cmdLineLimit) {
     $confineHint = if ($confineRules.Count) { " The path confinement rules are about $confineChars characters of it (twice that in implement mode without -AllowOutsidePaths; with it, reading is not confined and only the editing rules count, and if they do not fit they are dropped with a warning); a shorter working directory path or -AllowOutsidePaths reduces it." } else { "" }
     Fail 1 "The grok command line is $cmdLineLength characters (executable path plus arguments), over the limit of $cmdLineLimit. Grok was not started. Allow fewer or shorter commands.$confineHint"
 }
+if ($confineWarning) { [Console]::Error.WriteLine($confineWarning) }
 if ($editConfine) { [Console]::Error.WriteLine("GROK: path_confine=0 edit_confine=1 roots=$confineRootCount rules=$($confineRules.Count)") }
 elseif ($AllowOutsidePaths) { [Console]::Error.WriteLine("GROK: path_confine=0") }
 else { [Console]::Error.WriteLine("GROK: path_confine=1 roots=$confineRootCount rules=$($confineRules.Count)") }
