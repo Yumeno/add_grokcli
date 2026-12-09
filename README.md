@@ -112,7 +112,7 @@ Web 検索、ページ取得、X の検索は既定で渡さない。`--disable-
 
 起動時、stderr に `GROK: allow_web=0|1 allow_commands=N dangerous=0|1` と、続けて `GROK: path_confine=1 roots=N rules=N`(閉じ込めを外したときは `GROK: path_confine=0`)を出す。`roots` は許可するフォルダの数(作業フォルダと、添付があれば置き場の最大2つ)、`rules` は生成したパターンの本数で、実装モードで Edit に同じ本数を重ねて渡す分は数えない。
 
-`--deny` のルールで、ディレクトリ自体への `list_dir` を止めるため、`Read(**/.git)`、`Read(**/.ssh)`、`Read(**/.aws)`、`Read(**/.gnupg)`、`Read(**/.grok)`、`Read(**/.claude)`、`Read(**/.codex)`、`Read(**/.cursor)`、`Read(**/.gemini)`（ディレクトリ単位）と、既存の `Read(**/<dir>/**)`（配下のファイル単位）の両方を入れる。秘密情報と設定ファイルを読ませず、実装モードでは書かせない。読み取りは `.ssh`、`.aws`、`.gnupg`、`.grok`、`.claude`、`.codex`、`.cursor`、`.gemini`、`.git`、`.env*`、鍵・証明書（`*.pem`、`*.key`、`*.p12`、`*.pfx`、`id_rsa*`、`id_ed25519*`）を拒否する。実装モードはさらに `.git`、`.env*`、`.claude/settings*.json`、`.grok`、`.github/workflows`、`.claude/skills/**`、`.agents/skills/**`(インストール済みスキル。helper と検収スクリプト自身がここにあることが多い)、`*.pem`、`*.key` への編集を拒否する。`Read` の deny は grep にも効き（実 Grok で確認）、deny は allow より優先される。
+`--deny` のルールで、ディレクトリ自体への `list_dir` を止めるため、`Read(**/.git)`、`Read(**/.ssh)`、`Read(**/.aws)`、`Read(**/.gnupg)`、`Read(**/.grok)`、`Read(**/.claude)`、`Read(**/.codex)`、`Read(**/.cursor)`、`Read(**/.gemini)`（ディレクトリ単位）と、既存の `Read(**/<dir>/**)`（配下のファイル単位）の両方を入れる。秘密情報と設定ファイルを読ませず、実装モードでは書かせない。読み取りは `.ssh`、`.aws`、`.gnupg`、`.grok`、`.claude`、`.codex`、`.cursor`、`.gemini`、`.git`、`.env` と `.env.*`（`.envrc` のように `.env.` で始まらない名前は対象外）、鍵・証明書（`*.pem`、`*.key`、`*.p12`、`*.pfx`、`id_rsa*`、`id_ed25519*`）を拒否する。実装モードはさらに `.git`、`.env` と `.env.*`、`.claude/settings*.json`、`.grok`、`.github/workflows`、`.claude/skills/**`、`.agents/skills/**`(インストール済みスキル。helper と検収スクリプト自身がここにあることが多い)、`*.pem`、`*.key` への編集を拒否する。`Read` の deny は grep にも効き（実 Grok で確認）、deny は allow より優先される。
 
 wrapper は Grok の Claude / Cursor 互換の走査（CLAUDE.md、hooks、MCP 設定、rules、skills）を、子プロセスの環境変数 `GROK_CLAUDE_*_ENABLED` と `GROK_CURSOR_*_ENABLED`（各 AGENTS、HOOKS、MCPS、RULES、SKILLS の計10個）を `0` にして無効にする。wrapper 自身の環境は変えない。Codex 互換の走査（`.agents/`、`compat.codex.*`）には無効化手段が無いので、preamble で起動を禁止する。対象リポジトリの `.grok/hooks/` は、folder trust を与えていれば Grok 側で実行され得る。
 
@@ -123,6 +123,34 @@ wrapper は Grok の Claude / Cursor 互換の走査（CLAUDE.md、hooks、MCP �
 継続に使うセッション ID は UUID だけを受け付ける。タイトルでの `--resume` と、引数なしの `--resume` / `--continue` は使わない。
 
 失敗は stdout の `[GROK_WRAPPER_ERROR]` で示す。ツールの開始と完了は stderr の `GROK: tool=...` 行である。ツールの拒否は `denied` / `blocked` ではなく、`type: tool_call_update`、`status: failed`、`toolName` なしで、本文に `Denied by permission policy` を含む形で来る。wrapper は `toolCallId` から `toolName` を引き、`content[].content.text` が `` Tool `<name>` was not executed: Denied by permission policy: `` で始まる `failed` だけを拒否として扱い（`rawOutput` は stderr の `reason=` 表示にだけ使い、判定には使わない）、`[GROK_DENIED_ACTIONS] read_file (denied: deny rule on read matching "**/.env")` のように理由つきで報告する（回答自体は成功として返す）。status が空の update は stderr に出さない。
+
+## リポジトリを直接読ませる(ask-grok-with-context、既定では使わない)
+
+既定では、`ask-grok-with-context` は `git diff` などをテキストで渡す。信頼できるリポジトリのコードレビューで、差分の周辺コードを Grok に読ませたいときは、依頼の中で「リポジトリを直接読ませて」と明示すると、wrapper の `-WorkDir <リポジトリ>`(bash は `--workdir`)を使う。明示は依頼ごとに必要である。wrapper のコードはこの使い方のために変えていない。手順は `ask-grok-with-context` の SKILL.md にある。
+
+```text
+/ask-grok-with-context リポジトリを直接読ませて、現在のgit diffをレビューして
+```
+
+Grok 1.0.104 で実測した挙動(質問モード、使い捨てのリポジトリ、Windows と WSL Ubuntu で同じ結果):
+
+| 操作 | 結果 |
+|---|---|
+| 一覧(`list_dir`)、検索(`grep`)、読み取り(`read_file`) | できる。Grok が持つツールはこの3つだけ |
+| `.gitignore` の対象のファイル | パスを指定すれば読める。検索の結果には出なかった |
+| `.env`、`*.pem`、`.git/config`、`.grok/` 配下 | wrapper の deny で拒否(上の一覧の名前が対象。`.envrc` などは対象外) |
+| ファイルの作成、シェルコマンド | 該当するツールが無く、実行されない |
+| 作業フォルダの外 | パスの閉じ込めで拒否(この試験では試していない。上記の `real-grok-paths.*` の実測による。Linux でリポジトリの直下にルート直下と同じ名前があるときの例外も上記) |
+| ツールが拒否されたとき | 回答は続く。`[GROK_DENIED_ACTIONS]` に理由つきで出る |
+| リポジトリの `.grok/hooks/` | 信頼していないフォルダでは実行されない。信頼済みのフォルダ(`~/.grok/trusted_folders.toml`)では、質問モードでも承認なしで実行された(Windows で実測) |
+| リポジトリの `AGENTS.md`、`.grok/rules/` | ルールに書いた合言葉は、信頼済みでも未信頼でも回答に現れなかった。読み込まれたかどうかは判別できていない(同梱ドキュメントでは、信頼済みのフォルダで読み込まれる。最上位の `CLAUDE.md` なども候補に入る) |
+
+- deny の一覧に当たらない名前の認証情報を含むリポジトリでは使わない。そうした認証情報(`credentials.json`、`.envrc` など)は読める。ソースに直接書かれた認証情報も、変更していないファイルを含めて読める。スキルは事前にファイル名と中身(既知の形の検索。網羅的ではない)を確かめ、見つかればテキストで渡す方式を提案する。
+- deny が効くのは Grok のツールによる読み取りだけである。コンテキストに入れた `git diff` の中身には効かないので、スキルは `.env` などの差分をコンテキストから除き、送る差分の本文にトークンなどの値が無いことも確かめる(消したトークンは削除行に残る)。
+- Grok に信頼を与えたリポジトリに `.grok/hooks/` があると、そのコマンドが動く。スキルは事前に `~/.grok/trusted_folders.toml` と hooks などの設定を確かめ、あれば実行の前に止まって内容を示し、許可を求める。利用者自身の hooks(`~/.grok/hooks/`、`~/.grok/config.toml` など)は、非対話実行ではフォルダの信頼に関係なく動く(同梱ドキュメント。未測定)。この使い方では作業フォルダがリポジトリになるので、スキルはこれらも事前に確かめ(wrapper を動かすのと同じ環境で実行した `grok inspect` の一覧と、`~/.grok/hooks/`、`~/.grok/config.toml`。plugin と組織配布の hooks は `grok inspect` で見る)、あれば同じく止まって許可を求める。同じ環境で `grok inspect` を実行できない、または出力を読み取れないときも、確認できていないので止まってユーザーに伝える。
+- スキルは実行の前後で `HEAD`、`git status --short --ignored`、差分のハッシュを比べる。実行前からある未追跡のファイルや `.gitignore` の対象のファイルの中身の変更などは検出できない。
+- antigravity 版との違い: Grok は一覧と検索のツールを持つので、読ませるファイルをすべて列挙する必要が無い。拒否があっても回答が失われない。`.env` や鍵は wrapper が拒否する。リポジトリの hooks は、信頼を与えたフォルダでだけ動く。
+- 未測定: MCP・plugin・skill の設定があるリポジトリ、WSL で信頼済みにしたフォルダ、macOS。
 
 ## 実装委任
 
