@@ -333,6 +333,18 @@ bash 版（Git Bash を含む）にも同じ構成の自動テストがある。
 for t in scripts/tests/test-wrapper.sh scripts/tests/test-implement.sh scripts/tests/test-verify.sh scripts/tests/test-artifact.sh; do bash "$t"; done
 ```
 
+`test-wrapper` と `test-implement` は、ケース名の一部で絞って流せる(大文字小文字は区別しない)。PowerShell 版は `-Filter <文字列>`、bash 版は `--filter <文字列>`。絞ったときの最後の行は `OK 3 (filter: "model", 3 of 67 cases)` の形になり、1件も一致しなければ終了コード 1 になる。環境変数 `GROK_TEST_TIMING=1` を付けると、各ケースの秒数と、遅い順の上位10件、合計を出す。小さな修正の確認は絞って流し、merge の前に全体を流す。
+
+```powershell
+powershell -ExecutionPolicy Bypass -NoProfile -File scripts\tests\test-implement.ps1 -Filter hooksPath
+```
+
+```bash
+GROK_TEST_TIMING=1 bash scripts/tests/test-wrapper.sh --filter "allow list"
+```
+
+全体の所要時間の目安(2026-12-10、この端末で各1回): PowerShell 版は `test-implement.ps1` が約6分、`test-wrapper.ps1` が約3分20秒。WSL の bash 版は `test-implement.sh` が約70秒、`test-wrapper.sh` が約25秒。PowerShell 版が遅いのは、1回の実行で `powershell` のプロセスを5回ほど起動するためである。
+
 `scripts/tests/real-grok-policy.ps1` / `.sh` は、閉じた許可リストの deny が実 Grok で効くかを確かめる手動の確認で、実 Grok を起動して利用枠を使う。名前を `test-*` にしていないので、上のループには入らない。wrapper が組み立てた引数でそのまま実 Grok を呼び、許可1件(`git status --short`)に対して9件の依頼(許可と同じ1件、引数の追加、`whoami`、`mkdir`、引用符・環境変数代入・`timeout` の前置・`&&`・`;` による言い換え)を出し、1件目だけが実行され、残りは wrapper が渡した補集合のルールで拒否されることを見る。拒否と認めるのは、シェルツールの呼び出しが `failed` で、`rawOutput` のキーがあって値が null で(キーが無い結果は終了コード 1)、`content[].content.text` が `` Tool `<name>` was not executed: Denied by permission policy: `` で始まり、同じ本文の `deny rule on bash matching "<ルール本体>"` が今回の `--deny Bash(<ルール本体>)` のどれかと一致するものだけである(別のルール本体による拒否、実行後の失敗、結果の無い呼び出し、実行を示す結果が一度でも届いた呼び出し、`toolCallId` の無いツールイベントは終了コード 1。依頼に無いシェル呼び出しにも同じ判定をかける)。照合するのはルール本体の文字列なので、ユーザー設定に同じ本体の deny があっても区別はできない。Grok の終了コードが 0 でなければ 1、`REAL_GROK_POLICY_OK` なら 0、試されなかったコマンドがあれば 2。
 
 `scripts/tests/real-grok-paths.ps1` / `.sh` も同じ手動の確認で、パスの閉じ込めが実 Grok で効くかを確かめる(実 Grok を起動し、利用枠を使う。`test-*` ではないので上のループには入らない)。ホームの下に使い捨ての作業フォルダ(`a.txt`、`sub/b.txt`)とその隣の外側のフォルダを作り、wrapper が組み立てた引数でそのまま実 Grok を呼ぶ。作業フォルダの中の3件(相対パスの読み取り、`.` のフォルダ検索、絶対パスでの入れ子の読み取り)が実行され、外側の5件(絶対パス、`~/`、`../`、親フォルダの `list_dir`、システムファイル)が、wrapper が渡した閉じ込めのルールで拒否されることを見る。判定の形は `real-grok-policy.*` と同じで、終了コードは `REAL_GROK_PATHS_OK` なら 0、食い違いなら 1、試されなかった依頼があれば 2 である。2026-12-06 に Grok 1.0.104 の Windows(ルール 89 本)と WSL Ubuntu(ルール 132 本)で実行し、どちらも `REAL_GROK_PATHS_OK` だった。

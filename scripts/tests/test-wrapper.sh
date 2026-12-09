@@ -4,6 +4,7 @@ set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck source=lib.sh
 source "$here/lib.sh"
+parse_test_args "$@"
 WRAPPER="$here/../grok-wrapper.sh"
 ROOT="$(mktemp -d "${TMPDIR:-/tmp}/grok_wrapper_test.XXXXXX")"
 trap 'rm -rf -- "$ROOT"' EXIT
