@@ -489,6 +489,7 @@ if [[ "$confine_enabled" -eq 1 ]]; then
     confine_roots=("$work_dir")
     if [[ -n "$owned_media" ]]; then confine_roots+=("$owned_media"); fi
     confine_root_count="${#confine_roots[@]}"
+    confine_failed=0
     confine_out="$(python3 - "$confine_ci" "${HOME:-}" "${confine_roots[@]}" <<'PY'
 import os, sys, unicodedata
 BAD = set("[]!^\\*?(),{}")
@@ -630,7 +631,7 @@ except (ValueError, OSError) as exc:
     sys.exit(1)
 PY
 )" || confine_failed=1
-    if [[ "${confine_failed:-0}" -eq 1 ]]; then
+    if [[ "$confine_failed" -eq 1 ]]; then
         if [[ "$allow_outside_paths" -eq 0 ]]; then
             fail 1 "Path confinement cannot be built: ${confine_out}. Use a directory without those characters, or pass --allow-outside-paths to run without the confinement."
         fi

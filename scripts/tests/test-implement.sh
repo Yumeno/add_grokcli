@@ -436,9 +436,9 @@ t_allow_outside_paths_forwarded() {
     argv_lacks 'Read(..)'
     prompt="$(cat "$FAKE_PROMPT")"
     expect_match "$prompt" '## 対象外の読み取りの追記\(この呼び出しのみ。第 2 項の例外\)'
-    expect_match "$prompt" '対象リポジトリの外のファイルの読み取りが許可されている'
+    expect_match "$prompt" '対象リポジトリの外のファイルの読み取り、列挙、検索が許可されている'
     expect_match "$prompt" '第 1 項\(対象リポジトリ内のファイルだけを変更する\)と第 3 項は変わらない'
-    expect_match "$prompt" '「対象外の読み取りの追記」があるときのその範囲の読み取り'
+    expect_match "$prompt" '「対象外の読み取りの追記」があるときの、その範囲の読み取り、列挙、検索、'
     expect_match "$prompt" 'Editing anything outside the working directory is denied by policy, so do not retry it\.'
     expect_no_match "$prompt" '## 実行許可の追記'
     # The outside-read addendum sits between the safety text and the spec, after the execution addendum when both are given.

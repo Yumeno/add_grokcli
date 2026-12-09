@@ -974,6 +974,20 @@ t_confine_opt_out_implement() {
     expect_no_match "$(prompt_text)" 'Reading anything'
     expect_match "$(prompt_text)" 'Shell commands are unavailable\. Change files only with file tools\. Do not commit or push, do not generate images, and do not add dependencies unless the request explicitly asks for them\.'
 }
+t_confine_env_variable_ignored() {
+    export FAKE_MODE=success
+    # A variable of the same name in the caller's environment must not make a successful build look like a failure.
+    export confine_failed=1 edit_confine=0 confine_enabled=0
+    run --mode ask --prompt x --workdir "$WORK"
+    expect_rc 0
+    expect_match "$OUT" 'GROK: path_confine=1 roots=1 rules='
+    argv_has 'Read(..)'
+    run --mode implement --prompt x --workdir "$WORK" --allow-outside-paths
+    expect_rc 0
+    expect_match "$OUT" 'GROK: path_confine=0 edit_confine=1 roots=1 rules='
+    expect_no_match "$OUT" 'edit confinement not built'
+    argv_has 'Edit(..)'
+}
 t_confine_opt_out_implement_unbuildable() {
     export FAKE_MODE=success
     local bad="$ROOT/dir(x)"
@@ -1152,6 +1166,7 @@ run_case "path confinement: the same rules also apply with dangerous mode" t_con
 run_case "path confinement: staged attachments are allowed" t_confine_attachments
 run_case "path confinement: --allow-outside-paths adds no rule" t_confine_opt_out
 run_case "path confinement: --allow-outside-paths in implement mode opens reading and keeps editing closed" t_confine_opt_out_implement
+run_case "path confinement: variables of the same names in the environment are ignored" t_confine_env_variable_ignored
 run_case "path confinement: --allow-outside-paths in implement mode runs without Edit rules when they cannot be built" t_confine_opt_out_implement_unbuildable
 run_case "path confinement: a working directory with an unsupported character is refused before grok starts" t_confine_unsupported_workdir
 run_case "path confinement: a working directory with a space and non-ASCII characters" t_confine_unicode_space_workdir

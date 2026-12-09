@@ -41,10 +41,10 @@ PR #11(README の拡充)のレビューで、2人のレビューワー(Gemini 4 
 | テスト | 結果 |
 | --- | --- |
 | `test-wrapper.ps1` | OK 61 |
-| `test-implement.ps1` | OK 35 |
+| `test-implement.ps1` | OK 36 |
 | `test-verify.ps1` | OK 15 |
 | `test-skill-bundles.ps1` | OK |
-| WSL `test-wrapper.sh` | OK 64 |
+| WSL `test-wrapper.sh` | OK 65 |
 | WSL `test-implement.sh` | OK 50 |
 
 ## 実 Grok での確認(Grok 1.0.104、Windows、各1回)
@@ -73,3 +73,16 @@ PR #11(README の拡充)のレビューで、2人のレビューワー(Gemini 4 
 - README の編集 deny の一覧と実装の差。
 - 姉妹スキル(agy 版、Codex 版)を方針に合わせること。
 - Issue #5 の項目4(子孫プロセスが出力を握る場合の待ち)。
+
+## レビュー(Codex CLI、`docs/purpose.md` を添付、リスクと必要性つき)
+
+### 1回目
+
+Critical なし、Major 2、Minor 4。すべて反映した。
+
+- Major (1): SKILL.md の中で、「文章だけからの動画は1回の委任でできる」と「入力の画像がリポジトリの外にあるときは、委任の前に置いてコミットしてもらう」がぶつかっていた。後者を、委任の前からある画像に限った。
+- Major (2): 文書が「引数の長さの上限を超えるときも、編集の拒否を外して起動する」と書いていたが、外しても超えるときは起動しない。PowerShell 版だけであることと、起動する条件を書いた。
+- Minor (1): 外の読み取りの追記が「読み取り」だけで、列挙と検索が許可されているかが曖昧だった。safety 第2項と helper の追記に、列挙と検索を足した。
+- Minor (2): bash 版の wrapper が、初期化していない `confine_failed` を読んでいた。呼び出し元の環境に同名の変数があると、閉じ込めの生成に成功しても失敗側へ進む。
+- Minor (3): PowerShell 版のテストで、ホームの外に書けないときに検査を飛ばして成功に数えていた。helper のテストに、スイッチ無しで追記が無いことの確認が無かった。
+- Minor (4): PowerShell 版のテストが、`%TEMP%` 直下の短い名前のフォルダを、既存かどうかを確かめずに使い、最後に消していた。

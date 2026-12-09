@@ -25,6 +25,10 @@ $env:FAKE_CWD = Join-Path $Root "cwd.txt"
 $env:FAKE_ENV = Join-Path $Root "env.txt"
 $passed = 0
 $failed = 0
+$skipped = 0
+# A check that needs a writable directory outside the home directory is skipped (and counted apart from PASS) when there is none.
+$HaveOutsideDir = ($PubRoot -ne $Root)
+function Skip-Check([string]$Name, [string]$Reason) { $script:skipped++; Write-Host "SKIP $Name`: $Reason" }
 function Quote-Cmd([string]$Value) {
     if ($null -eq $Value) { return '""' }
     return '"' + ($Value -replace '"', '\"') + '"'
@@ -798,7 +802,11 @@ Bash(git[! ]*)
     Case "path confinement: a working directory outside the home directory, implement mode has an Edit twin for every rule" {
         $env:FAKE_MODE = "success"
         $outsideRoot = $PubRoot
-        if ($PubRoot -eq $Root) { Write-Host "  (skipped: no writable directory outside the home directory)"; return }
+        if (-not $HaveOutsideDir) {
+            # Inside the home directory the Read and Edit rules together do not fit the 8000 character command line of the fake grok.
+            Skip-Check "path confinement: implement mode Edit twins" "no writable directory outside the home directory (the rules do not fit the fake grok's command line)"
+            return
+        }
         try {
             $ws = $PubWork
             $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $ws)
@@ -849,22 +857,32 @@ Bash(git[! ]*)
     }
     Case "path confinement: -AllowOutsidePaths in implement mode opens reading and keeps editing closed" {
         $env:FAKE_MODE = "success"
-        if ($PubRoot -eq $Root) { Write-Host "  (skipped: no writable directory outside the home directory)"; return }
         $ws = $PubWork
-        $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $ws)
-        if ($result.Code -ne 0) { throw $result.Text }
-        $withoutSwitch = Get-ConfineRules (Argv) "Edit"
+        $withoutSwitch = $null
+        if ($HaveOutsideDir) {
+            $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $ws)
+            if ($result.Code -ne 0) { throw $result.Text }
+            $withoutSwitch = Get-ConfineRules (Argv) "Edit"
+        }
         $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $ws, "-AllowOutsidePaths")
         if ($result.Code -ne 0) { throw $result.Text }
+        if (-not $HaveOutsideDir -and $result.Text -match 'edit confinement not built') {
+            Skip-Check "path confinement: -AllowOutsidePaths implement mode, Edit rules" "no writable directory outside the home directory (the Edit rules do not fit the fake grok's command line)"
+            return
+        }
         $argv = Argv
         if ((Get-ConfineRules $argv "Read").Count -ne 0) { throw "implement with the switch still carries Read confinement rules" }
         $edit = Get-ConfineRules $argv "Edit"
         if ($edit.Count -lt 20) { throw "too few Edit rules: $($edit.Count)" }
-        if ((($edit | Sort-Object) -join "`n") -cne (($withoutSwitch | Sort-Object) -join "`n")) { throw "the Edit rules differ from the ones without the switch" }
+        if ($withoutSwitch -and (($edit | Sort-Object) -join "`n") -cne (($withoutSwitch | Sort-Object) -join "`n")) { throw "the Edit rules differ from the ones without the switch" }
         if ($argv -contains 'Read(..)') { throw "Read(..) was passed" }
         if ($argv -notcontains 'Read(**/.env)') { throw "the fixed Read deny rules are gone" }
-        $homeOut = @("$HomeDir\x.txt", $HomeDir, "C:\Windows\win.ini", $env:PUBLIC, "$PubRoot\x.txt", $PubRoot, ($ws + "x\a.txt")) + $WinOutside
-        Assert-Confine $edit @($ws, "$ws\a.txt", "$ws\sub\b.txt") $homeOut $HomeDir
+        if ($HaveOutsideDir) {
+            $homeOut = @("$HomeDir\x.txt", $HomeDir, "C:\Windows\win.ini", $env:PUBLIC, "$PubRoot\x.txt", $PubRoot, ($ws + "x\a.txt")) + $WinOutside
+            Assert-Confine $edit @($ws, "$ws\a.txt", "$ws\sub\b.txt") $homeOut $HomeDir
+        } else {
+            Skip-Check "path confinement: -AllowOutsidePaths implement, rule semantics" "no writable directory outside the home directory (the rule semantics were not checked)"
+        }
         if ($result.Text -notmatch "GROK: path_confine=0 edit_confine=1 roots=1 rules=$($edit.Count)\b" -or $result.Text -match 'path_confine=1') { throw "status line: $($result.Text)" }
         $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
         if ($prompt -notmatch 'Editing anything outside the working directory is denied by policy, so do not retry it\.') { throw "edit-only sentence missing: $prompt" }
@@ -1025,6 +1043,7 @@ Bash(git[! ]*)
     Remove-Item Env:GROK_WRAPPER_MODEL -ErrorAction SilentlyContinue
     Remove-Item Env:FAKE_MODE -ErrorAction SilentlyContinue
     Remove-Item Env:FAKE_STOP -ErrorAction SilentlyContinue
+    if ($skipped) { Write-Host "SKIPPED $skipped (checks not run, not counted in PASS)" }
     if ($failed) { Write-Host "FAILED $failed / $($passed + $failed)"; exit 1 }
     Write-Host "OK $passed"
 }
