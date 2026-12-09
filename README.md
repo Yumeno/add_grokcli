@@ -346,7 +346,7 @@ wrapper の失敗は stdout の `[GROK_WRAPPER_ERROR] <理由>` と、0 以外�
 | `grok timed out after <N>s`(終了コード 2) | 時間切れ。`-Timeout` / `--timeout` を延ばすか、依頼を分ける。 |
 | `grok stopped with stopReason <値>` | 正常終了(`end_turn`)以外で止まった。ターン数の上限に達した場合は `-MaxTurns` / `--max-turns` を上げる(上限に達したときの `stopReason` の値は実測していない)。 |
 | 回答の後ろに `[GROK_DENIED_ACTIONS] ...` | Grok が deny の対象(秘密情報、設定のディレクトリ、作業フォルダの外、許可していないコマンド)に触れようとして拒否された。回答は成功として返っている。回答がその情報を前提にしていないかを確かめる。 |
-| `grok produced no response because a tool call was denied or blocked.` | 拒否のあと、回答が1文字も無かった。まず `[GROK_DENIED_ACTIONS]` の理由を読む。秘密情報や設定のディレクトリへの deny で拒否されたものは、コンテキストや添付などの別の経路で渡し直さない(コンテキストに入れた内容には deny が効かず、そのまま送信される)。作業フォルダの外が理由のときは、依頼を作業フォルダの中で完結する形に直すか、送ってよいと確かめた内容だけをコンテキストで渡す。外を読ませる必要があり、ユーザーが明示したときだけ `-AllowOutsidePaths` を付ける(実装モードでは外への編集の拒否も外れるので、編集を含めて明示されたときだけ)。 |
+| `grok produced no response because a tool call was denied or blocked.` | 拒否のあと、回答が1文字も無かった。まず `[GROK_DENIED_ACTIONS]` の理由を読む。秘密情報や設定のディレクトリへの deny で拒否されたものは、コンテキストや添付などの別の経路で渡し直さない(コンテキストに入れた内容には deny が効かず、そのまま送信される)。作業フォルダの外が理由のときは、依頼を作業フォルダの中で完結する形に直すか、送ってよいと確かめた内容だけをコンテキストで渡す。外を読ませる必要があり、ユーザーが明示したときだけ `-AllowOutsidePaths` を付ける(実装モードでは外への編集の拒否も外れるので、編集を含めて明示されたときだけ)。リポジトリを直接読ませる使い方では `-AllowOutsidePaths` を付けず、送ってよいと確かめた外の内容をテキストで渡す。 |
 | `Path confinement cannot be built: ...` | 作業フォルダのパスに `[ ] ! ^ \ * ? ( ) , { }` か制御文字がある、または Windows でドライブのパスでない(UNC など)。別のフォルダを使う(上の「作業フォルダの外」)。 |
 | `The grok command line is <N> characters ...` | PowerShell 版で、引数の全体が Windows の上限を超えた。作業フォルダのパスを短くするか、許可するコマンドを減らす。 |
 | `-AllowCommand, -AllowCommandFile and -DangerouslySkipPermissions require the environment variable GROK_ALLOW_DANGEROUS=1 ...` | シェルの opt-in に鍵が付いていない。その呼び出しにだけ環境変数を付ける(上の「コマンド実行のopt-in」)。 |
