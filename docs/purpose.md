@@ -27,7 +27,7 @@ Grok 版の階梯は次のとおり。
 | 2 | Web と X の検索、ページとスレッドの取得、MCP | `-AllowWeb`、`-AllowMcp` |
 | 3 | リポジトリを直接読ませる | `ask-grok-with-context` で、`-WorkDir` |
 | 4 | 作業フォルダの外 | `-AllowOutsidePaths`(質問系。実装委任では、今は閉じ込めのルールを作れないときの逃げ道で、外を読ませる段としては未実装) |
-| 5 | 編集(ガードと検収つき)。画像・動画の生成と編集は、仕様の行頭の `操作: 画像生成` などの行で開く | `grok-implement` |
+| 5 | 編集(ガードと検収つき)。画像の生成と編集、動画の生成(動画編集と動画延長のツールは無い)は、仕様の行頭の `操作: 画像生成` などの行で開く | `grok-implement` |
 | 6 | 列挙したコマンドだけ実行 | `grok-implement` で、`-AllowCommand`、`-AllowCommandFile` と `GROK_ALLOW_DANGEROUS=1` |
 | 7 | 承認なしのシェル | `grok-implement` で、`-DangerouslySkipPermissions` と `GROK_ALLOW_DANGEROUS=1` |
 

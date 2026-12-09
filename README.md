@@ -13,7 +13,7 @@ Claude Code、Codex、Antigravity CLI から Grok CLI (`grok`) へ質問、レ�
 | `ask-grok` | コンテキストなしの質問、セカンドオピニオン |
 | `ask-grok-with-context` | テキスト、画像、diff を添えたレビューや監査 |
 | `grok-implement` | clean な Git リポジトリでの実装委任と独立検収 |
-| `list-grok-models` | `grok models` と wrapper の保存設定の確認 |
+| `list-grok-models` | `grok models` と、wrapper が使うモデル(実効値、その出どころ、設定ファイルの場所)の確認 |
 | `set-grok-model` | wrapper の既定モデルの保存、確認 |
 
 `ask-*` は読み取り専用です(コマンドを実行させたい依頼は `grok-implement` を使います)。`grok-implement` だけがファイル編集を許し、ユーザーが明示的に実装委任した場合に限って起動します。
@@ -129,7 +129,7 @@ Claude Code では `/ask-grok ...` のように呼び出す。
 | シェルコマンド(承認なし) | `-DangerouslySkipPermissions` / `--dangerously-skip-permissions` | `grok-implement` だけ。承認なしのシェルにすることを、ユーザーがその依頼で明示したときだけ(`GROK_ALLOW_DANGEROUS=1` も要る)。コマンドを限定できないことだけを理由に、スキルの判断では付けない。その場合はユーザーに確認する |
 | 作業フォルダの外の読み取り(実装モードは編集も) | `-AllowOutsidePaths` / `--allow-outside-paths` | 質問系では、ユーザーが外を読ませると明示したとき。実装委任では、外を読ませる・編集させるためには使わない(委任先への指示は変わらない)。閉じ込めのルールを作れず、閉じ込めなしで動かすことをユーザーが了解したときだけ。下の「作業フォルダの外」 |
 | リポジトリを Grok に直接読ませる | `-WorkDir <リポジトリ>` / `--workdir` | `ask-grok-with-context` だけ。シェルコマンドの指定は一緒に渡さない(コマンドを実行させたい依頼は `grok-implement` を使う)。Web と X の検索、MCP、作業フォルダの外は、ユーザーが明示したときだけ渡す。下の「リポジトリを直接読ませる」 |
-| 画像・動画の生成と編集 | 仕様の行頭の `操作: 画像生成` などの行 | `grok-implement` だけ。下の「呼び出し契約」 |
+| 画像の生成と編集、動画の生成(動画編集と動画延長のツールは無い) | 仕様の行頭の `操作: 画像生成` などの行 | `grok-implement` だけ。下の「呼び出し契約」 |
 
 ## 安全設計
 
