@@ -1007,6 +1007,49 @@ Bash(git[! ]*)
             }
         } finally { Remove-Item Env:GROK_ALLOW_DANGEROUS -ErrorAction SilentlyContinue }
     }
+    Case "path confinement: the edit-only sentence has no attachment parenthetical; the other two keep it" {
+        $env:FAKE_MODE = "success"
+        $png = Join-Path $Root "att2.png"
+        [IO.File]::WriteAllBytes($png, [byte[]](0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+        $previousTemp = $env:TEMP
+        try {
+            $env:TEMP = $PubRoot
+            if ($HaveOutsideDir) {
+                $result = Run-Confined @("-Mode", "implement", "-Prompt", "x", "-WorkDir", $PubWork, "-AllowOutsidePaths", "-Attachment", $png)
+                if ($result.Code -ne 0) { throw $result.Text }
+                $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+                if ($prompt -notmatch 'Editing anything outside the working directory is denied by policy, so do not retry it\.' -or $prompt -match 'other than the media attachment paths') { throw "edit-only sentence: $prompt" }
+            } else {
+                Skip-Part "edit-only sentence with an attachment" "no writable directory outside the home directory (the rules do not fit the fake grok's command line)"
+            }
+            $result = Run-Confined @("-Mode", "ask", "-Prompt", "x", "-WorkDir", $PubWork, "-Attachment", $png)
+            if ($result.Code -ne 0) { throw $result.Text }
+            $prompt = Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8
+            if ($prompt -notmatch 'Reading anything outside the working directory \(other than the media attachment paths listed below\) is denied by policy, so do not retry it\.') { throw "ask sentence changed: $prompt" }
+        } finally { $env:TEMP = $previousTemp }
+    }
+    Case "the request and the context are never touched by the confinement sentence" {
+        $env:FAKE_MODE = "success"
+        $lure = "before`n" + [string][char]1 + "CONFINE" + [string][char]1 + "`nafter"
+        $ctx = Join-Path $Root "lure-context.txt"
+        [IO.File]::WriteAllText($ctx, $lure, (New-Object Text.UTF8Encoding($false)))
+        $combos = @(
+            @{ Args = @("-Mode", "ask", "-AllowOutsidePaths"); Work = $Work },
+            @{ Args = @("-Mode", "ask"); Work = $Work },
+            @{ Args = @("-Mode", "implement", "-AllowOutsidePaths"); Work = $PubWork },
+            @{ Args = @("-Mode", "implement"); Work = $PubWork }
+        )
+        foreach ($combo in $combos) {
+            $isImplementConfined = ($combo.Args -contains "implement")
+            if ($isImplementConfined -and -not $HaveOutsideDir) { Skip-Part "lure check, $($combo.Args -join ' ')" "no writable directory outside the home directory"; continue }
+            $result = Run-Confined (@("-Prompt", $lure, "-ContextFile", $ctx, "-WorkDir", $combo.Work) + $combo.Args)
+            if ($result.Code -ne 0) { throw "$($combo.Args -join ' '): $($result.Text)" }
+            $prompt = (Get-Content -LiteralPath $env:FAKE_PROMPT -Raw -Encoding UTF8) -replace "`r`n", "`n"
+            $first = $prompt.IndexOf($lure, [StringComparison]::Ordinal)
+            if ($first -lt 0) { throw "$($combo.Args -join ' '): the request lost its text: $prompt" }
+            if ($prompt.IndexOf($lure, $first + 1, [StringComparison]::Ordinal) -lt 0) { throw "$($combo.Args -join ' '): the context lost its text: $prompt" }
+        }
+    }
     Case "path confinement: a working directory with an unsupported character is refused before grok starts" {
         $env:FAKE_MODE = "success"
         foreach ($name in @("dir(x)", "a[b", "a!b", "a,b", "a{b}", "a^b")) {

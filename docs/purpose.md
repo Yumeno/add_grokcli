@@ -26,7 +26,7 @@ Grok 版の階梯は次のとおり。
 | 1 | テキストと添付を見せる | コンテキスト、`-Attachment` |
 | 2 | Web と X の検索、ページとスレッドの取得、MCP | `-AllowWeb`、`-AllowMcp` |
 | 3 | リポジトリを直接読ませる | `ask-grok-with-context` で、`-WorkDir` |
-| 4 | 作業フォルダの外の読み取り | `-AllowOutsidePaths`(質問系と `grok-implement`。実装委任では読み取りだけが開き、外への編集の拒否は残る。外を編集させたい依頼は、そのリポジトリを対象に委任する) |
+| 4 | 作業フォルダの外の読み取り | `-AllowOutsidePaths`(質問系と `grok-implement`。実装委任では読み取りだけが開き、外への編集の拒否は残る。閉じ込めのルールを作れないときと、PowerShell 版で引数の長さの上限を超えるときは、警告を出して編集の拒否も外れる(README の「作業フォルダの外」)。外を編集させたい依頼は、そのリポジトリを対象に委任する) |
 | 5 | 編集(ガードと検収つき)。画像の生成と編集、動画の生成(動画編集と動画延長のツールは無い)は、仕様の行頭の `操作: 画像生成` などの行で開く | `grok-implement` |
 | 6 | 列挙したコマンドだけ実行 | `grok-implement` で、`-AllowCommand`、`-AllowCommandFile` と `GROK_ALLOW_DANGEROUS=1` |
 | 7 | 承認なしのシェル | `grok-implement` で、`-DangerouslySkipPermissions` と `GROK_ALLOW_DANGEROUS=1` |

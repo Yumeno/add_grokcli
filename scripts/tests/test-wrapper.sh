@@ -477,7 +477,8 @@ t_allow_list_line_break() {
         # shellcheck disable=SC2086
         run --mode "${combo%%|*}" --prompt x --workdir "$WORK" --allow-outside-paths --allow-command-file "$ROOT/allow-list.txt" $extra
         expect_rc 0
-        local lines; mapfile -t lines < "$FAKE_PROMPT"
+        local lines=() line_in
+        while IFS= read -r line_in || [[ -n "$line_in" ]]; do lines+=("$line_in"); done < "$FAKE_PROMPT"
         local i at=-1
         for i in "${!lines[@]}"; do [[ "${lines[$i]}" == "- npm test" ]] && at="$i"; done
         [[ "$at" -ge 0 ]] || die "$combo: the last command is not alone on its line: $(cat "$FAKE_PROMPT")"
@@ -998,6 +999,33 @@ t_confine_media_sentence() {
     expect_no_match "$(prompt_text)" 'denied by policy, so do not retry it'
     expect_no_match "$(prompt_text)" 'may still be passed'
 }
+t_confine_attachment_wording() {
+    export FAKE_MODE=success
+    png_bytes > "$ROOT/att3.png"
+    run --mode implement --prompt x --workdir "$WORK" --allow-outside-paths --attachment "$ROOT/att3.png"
+    expect_rc 0
+    expect_match "$(prompt_text)" 'Editing anything outside the working directory is denied by policy, so do not retry it\.'
+    expect_no_match "$(prompt_text)" 'other than the media attachment paths'
+    run --mode implement --prompt x --workdir "$WORK" --attachment "$ROOT/att3.png"
+    expect_rc 0
+    expect_match "$(prompt_text)" 'Reading or editing anything outside the working directory \(other than the media attachment paths listed below\) is denied by policy'
+    run --mode ask --prompt x --workdir "$WORK" --attachment "$ROOT/att3.png"
+    expect_rc 0
+    expect_match "$(prompt_text)" 'Reading anything outside the working directory \(other than the media attachment paths listed below\) is denied by policy'
+}
+t_confine_lure_text_kept() {
+    export FAKE_MODE=success
+    local lure=$'before\n\x01CONFINE\x01\nafter'
+    printf '%s' "$lure" > "$ROOT/lure-ctx.txt"
+    local combo
+    for combo in "ask|--allow-outside-paths" "ask|" "implement|--allow-outside-paths" "implement|"; do
+        # shellcheck disable=SC2086
+        run --mode "${combo%%|*}" --prompt "$lure" --context-file "$ROOT/lure-ctx.txt" --workdir "$WORK" ${combo#*|}
+        expect_rc 0
+        local text; text="$(cat "$FAKE_PROMPT")"
+        [[ "$text" == *"$lure"*"$lure"* ]] || die "$combo: the request or the context lost its text: $text"
+    done
+}
 t_confine_opt_out_implement() {
     export FAKE_MODE=success
     # Implement mode: reading outside is open, editing outside stays closed (the Edit rules are the same set as without the switch).
@@ -1216,6 +1244,8 @@ run_case "path confinement: staged attachments are allowed" t_confine_attachment
 run_case "path confinement: --allow-outside-paths adds no rule" t_confine_opt_out
 run_case "path confinement: --allow-outside-paths in implement mode opens reading and keeps editing closed" t_confine_opt_out_implement
 run_case "path confinement: the media sentence follows the confinement sentence only with --allow-media in implement mode" t_confine_media_sentence
+run_case "path confinement: the edit-only sentence has no attachment parenthetical" t_confine_attachment_wording
+run_case "path confinement: text in the request and the context that looks like an internal marker is kept" t_confine_lure_text_kept
 run_case "path confinement: variables of the same names in the environment are ignored" t_confine_env_variable_ignored
 run_case "path confinement: --allow-outside-paths in implement mode runs without Edit rules when they cannot be built" t_confine_opt_out_implement_unbuildable
 run_case "path confinement: a working directory with an unsupported character is refused before grok starts" t_confine_unsupported_workdir
