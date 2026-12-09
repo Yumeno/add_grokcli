@@ -223,7 +223,7 @@ wrapper は Grok の Claude / Cursor 互換の走査（CLAUDE.md、hooks、MCP �
 
 継続に使うセッション ID は UUID だけを受け付ける。タイトルでの `--resume` と、引数なしの `--resume` / `--continue` は使わない。
 
-失敗は stdout の `[GROK_WRAPPER_ERROR]` で示す。ツールの開始と完了は stderr の `GROK: tool=...` 行である。ツールの拒否は `denied` / `blocked` ではなく、`type: tool_call_update`、`status: failed`、`toolName` なしで、本文に `Denied by permission policy` を含む形で来る。wrapper は `toolCallId` から `toolName` を引き、`content[].content.text` が `` Tool `<name>` was not executed: Denied by permission policy: `` で始まる `failed` だけを拒否として扱い（`rawOutput` は stderr の `reason=` 表示にだけ使い、判定には使わない）、`[GROK_DENIED_ACTIONS] read_file (denied: deny rule on read matching "**/.env")` のように理由つきで報告する（回答自体は成功として返す）。status が空の update は stderr に出さない。
+失敗は stdout の `[GROK_WRAPPER_ERROR]` で示す。ツールの開始と完了は stderr の `GROK: tool=...` 行である。ツールの拒否は `denied` / `blocked` ではなく、`type: tool_call_update`、`status: failed`、`toolName` なしで、本文に `Denied by permission policy` を含む形で来る。wrapper は `toolCallId` から `toolName` を引き、`content[].content.text` が `` Tool `<name>` was not executed: Denied by permission policy: `` で始まる `failed` だけを拒否として扱い（`rawOutput` は stderr の `reason=` 表示にだけ使い、判定には使わない）、`[GROK_DENIED_ACTIONS] read_file (denied: deny rule on read matching "**/.env")` のように理由つきで報告する（拒否があっても回答が返ることがある。成否は終了コードと `[GROK_WRAPPER_ERROR]` で判断する）。status が空の update は stderr に出さない。
 
 ## リポジトリを直接読ませる(ask-grok-with-context、既定では使わない)
 
@@ -353,7 +353,7 @@ wrapper の失敗は stdout の `[GROK_WRAPPER_ERROR] <理由>` と、0 以外�
 | `grok stopped with stopReason <値>` | 正常終了(`end_turn`)以外で止まった。ターン数の上限に達した場合は、wrapper を直接呼ぶ質問系では `-MaxTurns` / `--max-turns` を上げる(`grok-implement` の helper にはこの引数が無い。上限に達したときの `stopReason` の値は実測していない)。 |
 | 回答の後ろに `[GROK_DENIED_ACTIONS] ...` | Grok が deny の対象(秘密情報、設定のディレクトリ、作業フォルダの外、許可していないコマンド)に触れようとして拒否された。終了コードが 0 で `[GROK_WRAPPER_ERROR]` が無ければ、回答は成功として返っている(失敗で終わった回にもこの行は付くので、成否は終了コードと `[GROK_WRAPPER_ERROR]` で判断する)。回答がその情報を前提にしていないかを確かめる。 |
 | `grok produced no response because a tool call was denied or blocked.` | 拒否のあと、回答が1文字も無かった。まず `[GROK_DENIED_ACTIONS]` の理由を読む。秘密情報や設定のディレクトリへの deny で拒否されたものは、コンテキストや添付などの別の経路で渡し直さない(コンテキストに入れた内容には deny が効かず、そのまま送信される)。作業フォルダの外が理由のときは、依頼を作業フォルダの中で完結する形に直すか、送ってよいと確かめた内容だけをコンテキストで渡す。質問系で外を読ませる必要があり、ユーザーが明示したときだけ `-AllowOutsidePaths` を付ける。リポジトリを直接読ませる使い方と実装委任では付けず、送ってよいと確かめた外の内容をテキスト(実装委任では仕様か添付)で渡す。 |
-| `Path confinement cannot be built: ...` | 作業フォルダのパスに `[ ] ! ^ \ * ? ( ) , { }` か制御文字がある、または Windows でドライブのパスでない(UNC など)。別のフォルダを使う。使えないときは、閉じ込めなしで動かしてよいかをユーザーに確かめる(スキルの判断では `-AllowOutsidePaths` を付けない。リポジトリを直接読ませる使い方では付けず、テキストで渡す方式に切り替える。上の「作業フォルダの外」)。 |
+| `Path confinement cannot be built: ...` | 作業フォルダのパスに `[ ] ! ^ \ * ? ( ) , { }` か制御文字がある、または Windows でドライブのパスでない(UNC など)。別のフォルダを使う。使えないときは、閉じ込めなしで動かしてよいかをユーザーに確かめる(スキルの判断では `-AllowOutsidePaths` を付けない。リポジトリを直接読ませる使い方では付けず、テキストで渡す方式に切り替えるかをユーザーに確かめる。上の「作業フォルダの外」)。 |
 | `The grok command line is <N> characters ...` | PowerShell 版で、引数の全体が Windows の上限を超えた。作業フォルダのパスを短くするか、許可するコマンドを減らす。 |
 | `-AllowCommand, -AllowCommandFile and -DangerouslySkipPermissions require the environment variable GROK_ALLOW_DANGEROUS=1 ...` | シェルの opt-in に鍵が付いていない。その呼び出しにだけ環境変数を付ける(上の「コマンド実行のopt-in」)。 |
 | `Allowed command from ... contains a character ...` | 閉じたリストで扱えない文字や形である。使える文字と形は上の「コマンド実行のopt-in」にある。 |
