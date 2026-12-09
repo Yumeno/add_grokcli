@@ -16,7 +16,7 @@ Claude Code、Codex、Antigravity CLI から Grok CLI (`grok`) へ質問、レ�
 | `list-grok-models` | `grok models` と wrapper の保存設定の確認 |
 | `set-grok-model` | wrapper の既定モデルの保存、確認 |
 
-`ask-*` は既定では読み取り専用です(シェルコマンドは、ユーザーが明示したときだけ開けます。下の「コマンド実行のopt-in」)。`grok-implement` だけがファイル編集を許し、ユーザーが明示的に実装委任した場合に限って起動します。
+`ask-*` は読み取り専用です(コマンドを実行させたい依頼は `grok-implement` を使います)。`grok-implement` だけがファイル編集を許し、ユーザーが明示的に実装委任した場合に限って起動します。
 
 ## 前提条件
 
@@ -112,7 +112,7 @@ $set-grok-model model-name
 
 Claude Code では `/ask-grok ...` のように呼び出す。
 
-既定では閉じている機能は、依頼の中で明示したときだけ、その呼び出しに限ってスキルが開ける。前の依頼の指定は引き継がない。組み合わせられない指定がある(下の表)。
+既定では閉じている機能は、依頼の中で明示したときだけ、その呼び出しに限ってスキルが開ける。前の依頼の指定は引き継がない(ユーザーが「以後も」と明示したときだけ、同じ会話の同じ対象に限って引き継ぐ)。組み合わせられない指定がある(下の表)。
 
 ```text
 /ask-grok Xの検索も使って、このライブラリの最近の評判を調べて
@@ -125,10 +125,10 @@ Claude Code では `/ask-grok ...` のように呼び出す。
 | --- | --- | --- |
 | Web と X の検索、ページ取得 | `-AllowWeb` / `--allow-web` | ユーザーが検索を明示したとき。下の「呼び出し契約」 |
 | MCP | `-AllowMcp` / `--allow-mcp` | ユーザーが MCP の利用を明示したとき。下の「呼び出し契約」 |
-| シェルコマンド(列挙したものだけ) | `-AllowCommand`、`-AllowCommandFile` / `--allow-command`、`--allow-command-file` | 実行するコマンドをユーザーが明示し、`GROK_ALLOW_DANGEROUS=1` をその呼び出しに付ける。下の「コマンド実行のopt-in」 |
-| シェルコマンド(承認なし) | `-DangerouslySkipPermissions` / `--dangerously-skip-permissions` | 承認なしのシェルにすることを、ユーザーがその依頼で明示したときだけ(`GROK_ALLOW_DANGEROUS=1` も要る)。コマンドを限定できないことだけを理由に、スキルの判断では付けない。その場合はユーザーに確認する |
-| 作業フォルダの外の読み取り(実装モードは編集も) | `-AllowOutsidePaths` / `--allow-outside-paths` | 質問系では、ユーザーが外を読ませると明示したとき(リポジトリを直接読ませる使い方では付けない。次の行)。実装委任では、外を読ませる・編集させるためには使わない(委任先への指示は変わらない)。閉じ込めのルールを作れず、閉じ込めなしで動かすことをユーザーが了解したときだけ。下の「作業フォルダの外」 |
-| リポジトリを Grok に直接読ませる | `-WorkDir <リポジトリ>` / `--workdir` | `ask-grok-with-context` だけ。この使い方では、同じ依頼で求められても、シェルコマンド、MCP、作業フォルダの外の指定は一緒に渡さない(Web と X の検索だけは、ユーザーが求めたとき渡す)。下の「リポジトリを直接読ませる」 |
+| シェルコマンド(列挙したものだけ) | `-AllowCommand`、`-AllowCommandFile` / `--allow-command`、`--allow-command-file` | `grok-implement` だけ(wrapper は質問モードでも受け付けるが、質問系のスキルからは渡さない)。実行するコマンドをユーザーが明示し、`GROK_ALLOW_DANGEROUS=1` をその呼び出しに付ける。下の「コマンド実行のopt-in」 |
+| シェルコマンド(承認なし) | `-DangerouslySkipPermissions` / `--dangerously-skip-permissions` | `grok-implement` だけ。承認なしのシェルにすることを、ユーザーがその依頼で明示したときだけ(`GROK_ALLOW_DANGEROUS=1` も要る)。コマンドを限定できないことだけを理由に、スキルの判断では付けない。その場合はユーザーに確認する |
+| 作業フォルダの外の読み取り(実装モードは編集も) | `-AllowOutsidePaths` / `--allow-outside-paths` | 質問系では、ユーザーが外を読ませると明示したとき。実装委任では、外を読ませる・編集させるためには使わない(委任先への指示は変わらない)。閉じ込めのルールを作れず、閉じ込めなしで動かすことをユーザーが了解したときだけ。下の「作業フォルダの外」 |
+| リポジトリを Grok に直接読ませる | `-WorkDir <リポジトリ>` / `--workdir` | `ask-grok-with-context` だけ。シェルコマンドの指定は一緒に渡さない(コマンドを実行させたい依頼は `grok-implement` を使う)。Web と X の検索、MCP、作業フォルダの外は、ユーザーが明示したときだけ渡す。下の「リポジトリを直接読ませる」 |
 | 画像・動画の生成と編集 | 仕様の行頭の `操作: 画像生成` などの行 | `grok-implement` だけ。下の「呼び出し契約」 |
 
 ## 安全設計
@@ -194,7 +194,7 @@ Web 検索、ページ取得、X の検索は既定で渡さない。`--disable-
 作業フォルダの外は、既定で読めない。質問モード、実装モード、dangerous のどれでも既定で有効である。wrapper は「許可するフォルダ以外のすべて」を、`--deny Read(<ルール>)` の列として Grok に渡す。実装モードでは同じルールを `--deny Edit(<ルール>)` としても渡し、作業フォルダの外への編集も拒否する(Windows の Grok 1.0.104 は `--sandbox` が適用されず、`search_replace` が作業フォルダの外に書けることを実測したため)。既存の `Read` / `Edit` の deny(上記)はそのまま残る。
 
 - 許可するフォルダ(roots): 解決した作業フォルダと、添付があるときに wrapper が添付の複製を置く一時フォルダだけである。それぞれ、wrapper が使う書き方と、リンク、ジャンクション、8.3 名を解決した実パスの両方を許可する(同じなら1つ)。bash 版は作業フォルダを最初に実パスへ直して Grok の作業フォルダにするので、`--workdir` にリンクを渡した場合、リンクの書き方は許可に入らない。ホームは `USERPROFILE`(PowerShell 版)または `HOME`(bash 版)で、空または未設定のときは、すべての roots をホームの外として扱う。
-- 外す: `-AllowOutsidePaths`(bash は `--allow-outside-paths`)を付けた呼び出しだけは、閉じ込めのルールを渡さない(Read も Edit も)。質問系のスキルでは、ユーザーが作業フォルダの外を読ませると明示したときだけ付ける(リポジトリを直接読ませる使い方では、明示されても、ルールを作れないときも付けない。下の「リポジトリを直接読ませる」)。`grok-implement` にも同じスイッチがあり wrapper へ渡すが、位置づけが違う。
+- 外す: `-AllowOutsidePaths`(bash は `--allow-outside-paths`)を付けた呼び出しだけは、閉じ込めのルールを渡さない(Read も Edit も)。質問系のスキルでは、ユーザーが作業フォルダの外を読ませると明示したときだけ付ける。`grok-implement` にも同じスイッチがあり wrapper へ渡すが、位置づけが違う。
   - 実装委任で外れるのは、ツール側の拒否だけである(外への編集の拒否も一緒に外れ、Windows では外に書けるようになる)。helper が委任先に渡す指示(`scripts/grok-implement-safety.txt` の第1項「対象リポジトリ内のファイルだけを変更する」、第2項「対象外のファイルを読み取り、列挙、検索しない」。例外は CLI 内部の認証・設定処理と、wrapper が列挙した添付の複製だけ)は、付けても変わらない。
   - そのため実装委任では、外を読ませる・編集させるための機能ではない。下のとおりルールを作れないときに、閉じ込めなしで動かすための逃げ道である。リポジトリを別のパスに置くこともできず、ユーザーがその依頼で了解したときだけ使う。スキルの判断では付けない。
   - 実装委任で外の資料が要るときは、テキストを仕様に入れるか、添付で渡す。外のファイルを編集させたいときは、そのリポジトリを対象にして委任する。
@@ -215,7 +215,7 @@ Web 検索、ページ取得、X の検索は既定で渡さない。`--disable-
 
 wrapper は Grok の Claude / Cursor 互換の走査（CLAUDE.md、hooks、MCP 設定、rules、skills）を、子プロセスの環境変数 `GROK_CLAUDE_*_ENABLED` と `GROK_CURSOR_*_ENABLED`（各 AGENTS、HOOKS、MCPS、RULES、SKILLS の計10個）を `0` にして無効にする。wrapper 自身の環境は変えない。Codex 互換の走査（`.agents/`、`compat.codex.*`）には無効化手段が無いので、preamble で起動を禁止する。対象リポジトリの `.grok/hooks/` は、folder trust を与えていれば Grok 側で実行され得る。
 
-保証範囲に注意する。`GROK_CLAUDE_*` / `GROK_CURSOR_*` の環境変数は、Claude / Cursor 互換の走査だけを止める。次は wrapper では無効化できない: global の hooks（`~/.grok/hooks/*.json`、`~/.grok/config.toml`）、`managed_config.toml` と `requirements.toml` による組織配布・強制の hooks、インストール済み plugin の hooks、folder trust を与えたリポジトリの `.grok/hooks/*.json`。これらはユーザーまたは組織が設定する自動化である。このうち対象リポジトリの中のもの（`.grok/hooks/**`、`.grok/config.toml`）を委任先が書き換えたときは、検収の Tier 1 で失敗にする（リポジトリの外にある hooks と設定は、検収の対象外である）。実装委任の前に `grok inspect` で、これらを含む読み込まれる hooks と設定を確認する。見つけたときの扱い(内容をユーザーへ伝える。ユーザー自身が管理するリポジトリと確認できないときは、委任の前に確かめる)は `grok-implement` の SKILL.md の「hooks と設定の確認」にある。
+保証範囲に注意する。`GROK_CLAUDE_*` / `GROK_CURSOR_*` の環境変数は、Claude / Cursor 互換の走査だけを止める。次は wrapper では無効化できない: global の hooks（`~/.grok/hooks/*.json`、`~/.grok/config.toml`）、`managed_config.toml` と `requirements.toml` による組織配布・強制の hooks、インストール済み plugin の hooks、folder trust を与えたリポジトリの `.grok/hooks/*.json`。これらはユーザーまたは組織が設定する自動化である。このうち対象リポジトリの中のもの（`.grok/hooks/**`、`.grok/config.toml`）を委任先が書き換えたときは、検収の Tier 1 で失敗にする（リポジトリの外にある hooks と設定は、検収の対象外である）。何が読み込まれるかは `grok inspect` で一覧できる(同梱ドキュメント。この作業では実行していない)。利用者や組織が自分で設定した hooks は、あることを理由にスキルが止まることはない。対象リポジトリの中の設定は次のとおり扱う。見つけたときの扱い(内容をユーザーへ伝える。ユーザー自身が管理するリポジトリと確認できないときは、委任の前に確かめる)は `grok-implement` の SKILL.md の「hooks と設定の確認」にある。
 
 ### 起動、継続、出力の形
 
@@ -227,7 +227,7 @@ wrapper は Grok の Claude / Cursor 互換の走査（CLAUDE.md、hooks、MCP �
 
 ## リポジトリを直接読ませる(ask-grok-with-context、既定では使わない)
 
-既定では、`ask-grok-with-context` は `git diff` などをテキストで渡す。信頼できるリポジトリのコードレビューで、差分の周辺コードを Grok に読ませたいときは、依頼の中で「リポジトリを直接読ませて」と明示すると、wrapper の `-WorkDir <リポジトリ>`(bash は `--workdir`)を使う。明示は依頼ごとに必要である。wrapper のコードはこの使い方のために変えていない。手順は `ask-grok-with-context` の SKILL.md にある。
+既定では、`ask-grok-with-context` は `git diff` などをテキストで渡す。信頼できるリポジトリのコードレビューで、差分の周辺コードを Grok に読ませたいときは、依頼の中で「リポジトリを直接読ませて」と明示すると、wrapper の `-WorkDir <リポジトリ>`(bash は `--workdir`)を使う。明示は依頼ごとに必要である(ユーザーが「以後も」と言ったときを除く)。wrapper のコードはこの使い方のために変えていない。手順は `ask-grok-with-context` の SKILL.md にある。
 
 ```text
 /ask-grok-with-context リポジトリを直接読ませて、現在のgit diffをレビューして
@@ -246,9 +246,9 @@ Grok 1.0.104 で実測した挙動(質問モード、使い捨てのリポジト
 | リポジトリの `.grok/hooks/` | 信頼していないフォルダでは実行されない。信頼済みのフォルダ(`~/.grok/trusted_folders.toml`)では、質問モードでも承認なしで実行された(Windows で実測) |
 | リポジトリの `AGENTS.md`、`.grok/rules/` | ルールに書いた合言葉は、信頼済みでも未信頼でも回答に現れなかった。読み込まれたかどうかは判別できていない(同梱ドキュメントでは、信頼済みのフォルダで読み込まれる。最上位の `CLAUDE.md` なども候補に入る) |
 
-- deny の一覧に当たらない名前の認証情報を含むリポジトリでは使わない。そうした認証情報(`credentials.json`、`.envrc` など)は読める。ソースに直接書かれた認証情報も、変更していないファイルを含めて読める。スキルは事前にファイル名と中身(既知の形の検索。網羅的ではない)を確かめ、見つかればテキストで渡す方式を提案する。
+- deny の一覧に当たらない名前の認証情報を含むリポジトリでは注意が要る。そうした認証情報(`credentials.json`、`.envrc` など)は読める。ソースに直接書かれた認証情報も、変更していないファイルを含めて読める。スキルは事前にファイル名を確かめ、見つかれば、テキストで渡すか、承知のうえで直接読ませるかをユーザーに確かめる(中身の検索はしない)。
 - deny が効くのは Grok のツールによる読み取りだけである。コンテキストに入れた `git diff` の中身には効かないので、スキルは `.env` などの差分をコンテキストから除き、送る差分の本文にトークンなどの値が無いことも確かめる(消したトークンは削除行に残る)。
-- Grok に信頼を与えたリポジトリに `.grok/hooks/` があると、そのコマンドが動く。スキルは事前に `~/.grok/trusted_folders.toml` と hooks などの設定を確かめ、あれば実行の前に止まって内容を示し、許可を求める。利用者自身の hooks(`~/.grok/hooks/`、`~/.grok/config.toml` など)は、非対話実行ではフォルダの信頼に関係なく動く(同梱ドキュメント。未測定)。この使い方では作業フォルダがリポジトリになるので、スキルはこれらも事前に確かめ(wrapper を動かすのと同じ環境で実行した `grok inspect` の一覧と、`~/.grok/hooks/`、`~/.grok/config.toml`。plugin と組織配布の hooks は `grok inspect` で見る)、あれば同じく止まって許可を求める。同じ環境で `grok inspect` を実行できない、または出力を読み取れないときも、確認できていないので止まってユーザーに伝える。
+- Grok に信頼を与えたリポジトリに `.grok/hooks/` があると、そのコマンドが動く。スキルは事前に `~/.grok/trusted_folders.toml` と hooks などの設定を確かめ、あれば内容をユーザーへ伝える。ユーザー自身が管理するリポジトリと確認できないとき(他人の PR のブランチなど)は、実行の前に止まって確かめる。利用者自身の hooks(`~/.grok/hooks/`、`~/.grok/config.toml` など)は、非対話実行ではフォルダの信頼に関係なく動く(同梱ドキュメント。未測定)。この使い方では作業フォルダがリポジトリになるので、これらのコマンドはリポジトリの中で動く。利用者や組織が自分で設定したものなので、あることを理由にスキルが止まることはない。何が読み込まれるかは、wrapper を動かすのと同じ環境で `grok inspect` を実行すると一覧できる(同梱ドキュメント)。
 - スキルは実行の前後で `HEAD`、`git --no-optional-locks status --short --ignored`(確認のための `git status` が index を書き換えないようにする)、差分のハッシュを比べる。実行前からある未追跡のファイルや `.gitignore` の対象のファイルの中身の変更などは検出できない。
 - antigravity 版との違い: Grok は一覧と検索のツールを持つので、読ませるファイルをすべて列挙する必要が無い。拒否があっても回答が失われない。`.env` や鍵は wrapper が拒否する。リポジトリの hooks は、信頼を与えたフォルダでだけ動く。
 - 未測定: MCP・plugin・skill の設定があるリポジトリ、WSL で信頼済みにしたフォルダ、macOS。
@@ -352,8 +352,8 @@ wrapper の失敗は stdout の `[GROK_WRAPPER_ERROR] <理由>` と、0 以外�
 | `grok timed out after <N>s`(終了コード 2) | 時間切れ。`-Timeout` / `--timeout` を延ばすか、依頼を分ける。リポジトリを直接読ませていたときは、再実行の前に前後比較を行い、変化があれば再実行せずに報告する(`ask-grok-with-context` の SKILL.md の「失敗したとき」)。 |
 | `grok stopped with stopReason <値>` | 正常終了(`end_turn`)以外で止まった。ターン数の上限に達した場合は、wrapper を直接呼ぶ質問系では `-MaxTurns` / `--max-turns` を上げる(`grok-implement` の helper にはこの引数が無い。上限に達したときの `stopReason` の値は実測していない)。 |
 | 回答の後ろに `[GROK_DENIED_ACTIONS] ...` | Grok が deny の対象(秘密情報、設定のディレクトリ、作業フォルダの外、許可していないコマンド)に触れようとして拒否された。終了コードが 0 で `[GROK_WRAPPER_ERROR]` が無ければ、回答は成功として返っている(失敗で終わった回にもこの行は付くので、成否は終了コードと `[GROK_WRAPPER_ERROR]` で判断する)。回答がその情報を前提にしていないかを確かめる。 |
-| `grok produced no response because a tool call was denied or blocked.` | 拒否のあと、回答が1文字も無かった。まず `[GROK_DENIED_ACTIONS]` の理由を読む。秘密情報や設定のディレクトリへの deny で拒否されたものは、コンテキストや添付などの別の経路で渡し直さない(コンテキストに入れた内容には deny が効かず、そのまま送信される)。作業フォルダの外が理由のときは、依頼を作業フォルダの中で完結する形に直すか、送ってよいと確かめた内容だけをコンテキストで渡す。質問系で外を読ませる必要があり、ユーザーが明示したときだけ `-AllowOutsidePaths` を付ける。リポジトリを直接読ませる使い方と実装委任では付けず、送ってよいと確かめた外の内容をテキスト(実装委任では仕様か添付)で渡す。 |
-| `Path confinement cannot be built: ...` | 作業フォルダのパスに `[ ] ! ^ \ * ? ( ) , { }` か制御文字がある、または Windows でドライブのパスでない(UNC など)。別のフォルダを使う。使えないときは、閉じ込めなしで動かしてよいかをユーザーに確かめる(スキルの判断では `-AllowOutsidePaths` を付けない。リポジトリを直接読ませる使い方では付けず、テキストで渡す方式に切り替えるかをユーザーに確かめる。上の「作業フォルダの外」)。 |
+| `grok produced no response because a tool call was denied or blocked.` | 拒否のあと、回答が1文字も無かった。まず `[GROK_DENIED_ACTIONS]` の理由を読む。秘密情報や設定のディレクトリへの deny で拒否されたものは、コンテキストや添付などの別の経路で渡し直さない(コンテキストに入れた内容には deny が効かず、そのまま送信される)。作業フォルダの外が理由のときは、依頼を作業フォルダの中で完結する形に直すか、送ってよいと確かめた内容だけをコンテキストで渡す。質問系で外を読ませる必要があり、ユーザーが明示したときだけ `-AllowOutsidePaths` を付ける。実装委任では付けず、外の内容を仕様か添付で渡す。 |
+| `Path confinement cannot be built: ...` | 作業フォルダのパスに `[ ] ! ^ \ * ? ( ) , { }` か制御文字がある、または Windows でドライブのパスでない(UNC など)。別のフォルダを使う。使えないときは、閉じ込めなしで動かしてよいかをユーザーに確かめる(スキルの判断では `-AllowOutsidePaths` を付けない。上の「作業フォルダの外」)。 |
 | `The grok command line is <N> characters ...` | PowerShell 版で、引数の全体が Windows の上限を超えた。作業フォルダのパスを短くするか、許可するコマンドを減らす。 |
 | `-AllowCommand, -AllowCommandFile and -DangerouslySkipPermissions require the environment variable GROK_ALLOW_DANGEROUS=1 ...` | シェルの opt-in に鍵が付いていない。その呼び出しにだけ環境変数を付ける(上の「コマンド実行のopt-in」)。 |
 | `Allowed command from ... contains a character ...` | 閉じたリストで扱えない文字や形である。使える文字と形は上の「コマンド実行のopt-in」にある。 |
