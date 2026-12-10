@@ -371,10 +371,14 @@ t_leftover_noend() {
 t_leftover_end_short_timeout() {
     # Grok exits at once; the deadline (3s) comes before the 5s drain window. It is still a finished run, not a timeout.
     export FAKE_MODE=leftover-end
+    local start=$SECONDS
     run --prompt x --workdir "$WORK" --timeout 3
+    local took=$((SECONDS - start))
     expect_rc 0
     expect_match "$OUT" 'fake response'
     expect_no_match "$OUT" 'timed out'
+    # It leaves at the deadline (3s): before the 5s drain window ends, and before the child closes the pipe (10s).
+    [[ "$took" -lt 5 ]] || die "took ${took}s: $OUT"
 }
 t_tool_and_denied() {
     export FAKE_MODE=tool
