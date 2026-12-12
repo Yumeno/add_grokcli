@@ -489,6 +489,16 @@ try {
         if ($result.Text -match 'timed out') { throw $result.Text }
         if ($result.Seconds -ge 15) { throw "took $($result.Seconds) s" }
     }
+    Case "a leftover process that keeps writing does not hold the wrapper past the drain window (drain)" {
+        # The child writes without a pause for 20 s. The wrapper leaves about 5 s after grok exits, not at the 60 s deadline.
+        $env:FAKE_MODE = "leftover-flood"
+        $result = Run-Timed @("-Prompt", "x", "-WorkDir", $Work, "-Timeout", "60")
+        $env:FAKE_MODE = "success"
+        if ($result.Code -ne 0) { throw "exit $($result.Code)" }
+        if ($result.Stdout -notmatch 'fake response') { throw "no body" }
+        if ($result.Stderr -notmatch 'GROK: output drain cut') { throw "no drain cut line" }
+        if ($result.Seconds -ge 15) { throw "took $($result.Seconds) s" }
+    }
     Case "tool on stderr and denied" {
         $env:FAKE_MODE = "tool"
         $result = Run @("-Prompt", "x", "-WorkDir", $Work)

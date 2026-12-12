@@ -34,6 +34,12 @@ if ($mode -eq "leftover-end" -or $mode -eq "leftover-noend") {
     Start-Process -FilePath "powershell" -ArgumentList "-NoProfile", "-Command", "Start-Sleep -Seconds 10" -NoNewWindow | Out-Null
     $mode = "success"
 }
+# leftover-flood: like leftover-end, but the child keeps writing lines to stdout without a pause (it ends by itself after 20 s).
+if ($mode -eq "leftover-flood") {
+    $flood = '$e = (Get-Date).AddSeconds(20); while ((Get-Date) -lt $e) { [Console]::Out.WriteLine(\"leftover-noise\") }'
+    Start-Process -FilePath "powershell" -ArgumentList "-NoProfile", "-Command", $flood -NoNewWindow | Out-Null
+    $mode = "success"
+}
 if ($mode -eq "fail") { [Console]::Error.WriteLine("fake failure"); exit 7 }
 if ($mode -eq "malformed") { [Console]::Out.Write("not json`n") }
 if ($mode -eq "tool") { Write-Line @{ type = "tool_call"; toolCallId = "call_1"; toolName = "read_file"; status = "in_progress" } }

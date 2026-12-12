@@ -851,18 +851,36 @@ try {
     $exitSeenAt = $null
     $lineTask = $null
 
+    # When reading is cut (deadline reached with Grok already exited, or the drain window is over), keep reading for this
+    # long so that lines already written are taken, then stop. A leftover process that keeps writing cannot hold the loop open.
+    $cutSettleMs = 200
+    $cutUntil = $null
+    $cutByGrace = $false
+
     while ($true) {
-        $remainingMs = [int]([Math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalMilliseconds))
-        if ($remainingMs -le 0) { if ($process.HasExited) { break }; $timedOut = $true; break }
-        if ($null -eq $exitSeenAt -and $process.HasExited) { $exitSeenAt = [DateTime]::UtcNow }
-        $waitMs = [Math]::Min($remainingMs, 1000)
-        if ($null -ne $exitSeenAt) {
-            $graceLeftMs = [int]($drainGraceMs - ([DateTime]::UtcNow - $exitSeenAt).TotalMilliseconds)
-            if ($graceLeftMs -le 0 -and -not ($null -ne $lineTask -and $lineTask.IsCompleted)) {
-                [Console]::Error.WriteLine("GROK: output drain cut 5s after grok exit (a leftover process may still hold the pipe)")
+        if ($null -eq $cutUntil) {
+            $now = [DateTime]::UtcNow
+            $remainingMs = [int]([Math]::Max(0, ($deadline - $now).TotalMilliseconds))
+            if ($null -eq $exitSeenAt -and $process.HasExited) { $exitSeenAt = $now }
+            if ($remainingMs -le 0) {
+                if (-not $process.HasExited) { $timedOut = $true; break }
+                $cutUntil = $now.AddMilliseconds($cutSettleMs)
+            } elseif ($null -ne $exitSeenAt -and ($now - $exitSeenAt).TotalMilliseconds -ge $drainGraceMs) {
+                $cutUntil = $now.AddMilliseconds($cutSettleMs)
+                $cutByGrace = $true
+            }
+        }
+        if ($null -ne $cutUntil) {
+            $waitMs = [int]($cutUntil - [DateTime]::UtcNow).TotalMilliseconds
+            if ($waitMs -le 0) {
+                if ($cutByGrace) { [Console]::Error.WriteLine("GROK: output drain cut 5s after grok exit (a leftover process may still hold the pipe)") }
                 break
             }
-            $waitMs = [Math]::Min($waitMs, [Math]::Max(1, $graceLeftMs))
+        } else {
+            $waitMs = [Math]::Min($remainingMs, 1000)
+            if ($null -ne $exitSeenAt) {
+                $waitMs = [Math]::Min($waitMs, [Math]::Max(1, [int]($drainGraceMs - ($now - $exitSeenAt).TotalMilliseconds)))
+            }
         }
         # An unfinished read is waited for again on the next turn; a new read is not started before it finishes.
         if ($null -eq $lineTask) { $lineTask = $process.StandardOutput.ReadLineAsync() }
