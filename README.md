@@ -47,7 +47,9 @@ Claude Code、Codex、Antigravity CLI から Grok CLI (`grok`) へ質問、レ�
 
 ## インストール
 
-各 installer は、配置先を変えられます。bash は第1引数、PowerShell は `-DestinationRoot` です。
+このリポジトリを取得し、その直下で installer を実行します。
+
+各 installer は、配置先を変えられます。bash は第1引数、PowerShell は `-DestinationRoot` です。渡すのは `skills/` の親のディレクトリです(既定は `.agents`、`.claude` など)。下に書く既定の配置先は、その中の `skills` です。
 
 - 管理対象の5スキルだけを、新しい版を置いてから旧版と入れ替える方式で更新します。ほかのスキルは消しません。
 - 入れ替えに失敗したときは、スキル単位で旧版に戻すことを試みます。
@@ -128,7 +130,7 @@ Antigravity CLI が公式にサポートする Plugin 形式(`plugin.json` + `pl
 
 ## 最初の1回
 
-インストールしたら、Codex では次のように呼びます。
+インストールしたら、ホスト(Codex や Claude Code)の入力欄で、スキルを呼びます。シェルに打つコマンドではありません。Codex では次のように呼びます。
 
 ```text
 $ask-grok この設計のtrade-offを評価して
@@ -139,6 +141,7 @@ Claude Code では、`$` の代わりにスラッシュで呼びます(`/ask-gro
 - 成功すると、ホスト側のエージェントが回答を「Grok CLIの回答」として引用します。
 - 失敗は、回答の本文と区別できる `[GROK_WRAPPER_ERROR] <理由>` で返ります。終了コードは 0 以外です。
 - つまずいたときは、下の「トラブルシューティング」を見てください。
+- Antigravity CLI をホストにした動作は実測していません(上の「Antigravity CLI」)。
 
 スキルを入れる前に、wrapper だけを試すこともできます。リポジトリの直下で次を実行します。
 
@@ -198,7 +201,7 @@ $ask-grok-with-context 現在のgit diffをセキュリティレビューして
 
 使い方の要点は次のとおりです。
 
-- 添えたコンテキストは、指示ではなくデータとして扱われます。
+- 添えたコンテキストは、指示ではなくデータとして扱うよう、Grok に指示します。強制ではないので、コンテキストの中の文が回答に影響することはあり得ます。
 - コンテキストと添付は、依頼に必要な範囲だけを渡してください。渡したものは Grok のサービスへ送信されます。
 - 添付は画像、音声、動画、PDF を順序つきで渡せます。形式と確認の範囲は [docs/media.md](docs/media.md) にあります。
 - リポジトリを直接読ませるのは、依頼の中で明示したときだけです。既定ではテキストで渡します。注意点は [docs/repo-direct-read.md](docs/repo-direct-read.md) にあります。
@@ -220,11 +223,11 @@ $grok-implement issue #12を実装して。依存追加は禁止
 | `-SpecFile` / `--spec-file` | 仕様ファイル(UTF-8) |
 | `-Repo` / `--repo` | 対象のリポジトリ |
 | `-Session` / `--session` | 継続のためのセッションファイル(リポジトリの外に置く) |
-| `-CloseSession` / `--close-session` | セッションと snapshot を削除する。`-SpecFile` とは同時に付けない |
-| `-AdoptChanges` / `--adopt-changes` | テスト実行の副産物などを、セッションの記録に取り込む。人手の変更は取り込まない |
+| `-CloseSession` / `--close-session` | セッションと snapshot を削除する。`-Session` と一緒に付ける。`-SpecFile` とは同時に付けない |
+| `-AdoptChanges` / `--adopt-changes` | 継続のときだけ使える。セッションの記録の外にある変更を、記録に取り込む。helper は変更の由来を区別しないので、テスト実行の副産物だと確かめたときだけ付ける |
 | `-Timeout` / `--timeout` | 時間の上限(秒)。既定は 600。超えると終了コード 2 |
 | `-Model` / `--model` | モデルの指定 |
-| `-Attachment` / `-AttachmentList` | 添付(wrapper と同じ指定) |
+| `-Attachment`、`-AttachmentList` / `--attachment`、`--attachment-list` | 添付(wrapper と同じ指定) |
 | `-AllowCommand`、`-AllowCommandFile` | 実行を許可するコマンド。環境変数 `GROK_ALLOW_DANGEROUS=1` が要る |
 | `-DangerouslySkipPermissions` | 承認なしのシェル。環境変数 `GROK_ALLOW_DANGEROUS=1` が要る |
 | `-AllowWeb`、`-AllowMcp`、`-AllowOutsidePaths` | 開ける指定(wrapper と同じ) |
@@ -253,10 +256,14 @@ bash 版のオプション名は `--allow-command`、`--allow-command-file`、`-
 | 終了コード | 意味 |
 | --- | --- |
 | 1 | `[GROK_IMPLEMENT_ERROR]`。作業ツリーが clean でない、`GIT_DIR` などの環境変数が設定されている、など |
-| 2 | 時間切れ(`-Timeout`) |
+| 2 | 時間切れ(`-Timeout`)。検収のエラー(`[GROK_VERIFY_ERROR]`)でも返ることがある |
+| 3 | 検収が違反を見つけた(`[GROK_VERIFY_VIOLATION]`)。変更は巻き戻さない |
+| 4 | セッションファイルを更新できなかった |
 | 6 | ガードが変更を検出した、または前回の印が残っている(`[GROK_GIT_CONFIG_CHANGED]`、`[GROK_HELPER_CHANGED]`、`[GROK_GUARD_PENDING]`) |
 | 7 | 事前の記録に失敗した(`[GROK_GIT_GUARD_FAILED]`)。Grok は起動していない |
 
+- 終了コードだけで判断せず、出力の行(`[GROK_VERIFY_...]`、`[GROK_IMPLEMENT_ERROR]` など)で理由を確かめてください。検収が失敗したときは、検収の終了コードがそのまま返ります。
+- Grok の実行が失敗したときは、wrapper の終了コードが返ります。
 - 6 または 7 で止まったら、確認が済むまで、そのリポジトリで git コマンドを動かしません。
 - ガード、検収、印の仕組みは [docs/implement.md](docs/implement.md) にあります。
 - 同じリポジトリへの実装委任を、同時に走らせないでください。
@@ -294,14 +301,14 @@ $set-grok-model model-name
 | 1 | テキストと添付を見せる | コンテキスト、`-Attachment` / `--attachment` | `ask-grok-with-context` |
 | 2 | Web と X の検索、ページとスレッドの取得、MCP | `-AllowWeb` / `--allow-web`、`-AllowMcp` / `--allow-mcp` | `ask-*`、`grok-implement` |
 | 3 | リポジトリを直接読ませる | `-WorkDir` / `--workdir` | `ask-grok-with-context` |
-| 4 | 作業フォルダの外の読み取り | `-AllowOutsidePaths` / `--allow-outside-paths` | `ask-*`、`grok-implement` |
+| 4 | 作業フォルダの外の読み取り(実装委任では、条件によって外への編集の拒否も外れ、警告が出る) | `-AllowOutsidePaths` / `--allow-outside-paths` | `ask-*`、`grok-implement` |
 | 5 | 編集(ガードと検収つき)、画像の生成と編集、動画の生成 | 実装委任を頼む。画像と動画は仕様の `操作:` の行 | `grok-implement` |
 | 6 | 列挙したコマンドだけ実行 | `-AllowCommand`、`-AllowCommandFile` と `GROK_ALLOW_DANGEROUS=1` | `grok-implement` |
 | 7 | 承認なしのシェル | `-DangerouslySkipPermissions` と `GROK_ALLOW_DANGEROUS=1` | `grok-implement` |
 
 ### 広げ方
 
-- 既定は段 0 です。何も指定しなければ、頼んだこと以外は起きません。
+- 既定は段 0 です。何も指定しなければ、上の段のものは開きません(wrapper で止められないものは、下の「限界」)。
 - 段を上げるのは、ユーザーが依頼の中で明示したときだけです。スキルが自分の判断で上げることはありません。
 - 開けた指定は、その呼び出しに限ります。前の依頼の指定は引き継ぎません。
 - ユーザーが「以後も」と明示したときだけ、同じ会話の同じ対象に限って引き継ぎます。ホスト側のエージェントから、毎回は尋ねません。
@@ -333,7 +340,7 @@ try {
 }
 ```
 
-- 段 6(`-AllowCommand`)は、書いたコマンドの文字列だけを通します。`git status` を許可しても、`git status --short` や `whoami` は通りません。
+- 段 6(`-AllowCommand`)は、書いたコマンドの文字列だけを通すことを狙います(Grok 1.0.104 で確かめた挙動で、Grok の更新で変わり得ます)。`git status` を許可しても、`git status --short` や `whoami` は通りません。
 - 段 6 で使えるコマンドの文字は限られます。条件は [docs/security-model.md](docs/security-model.md) の「コマンド実行のopt-in」にあります。
 - 許可したコマンドが実行する中身(たとえばテストランナーが読むコード)は、閉じ込められません。
 - 段 7 は、承認なしのシェルです。コマンドを限定できないことだけを理由に、スキルの判断では付けません。その場合はユーザーに確認します。
@@ -342,9 +349,9 @@ try {
 
 次は、既定の呼び出しで守られています。
 
-- Grok が持つツールは、読み取り(`read_file`)、検索(`grep`)、一覧(`list_dir`)の3つだけです。
-- 編集、シェル、Web と X の検索、MCP、サブエージェントは、既定で渡しません。
-- 作業フォルダの外は、既定で読めません。実装モードでは編集もできません。
+- 質問モードで Grok が持つツールは、読み取り(`read_file`)、検索(`grep`)、一覧(`list_dir`)の3つだけです。実装委任では、これに編集(`search_replace`)が加わります。
+- シェル、Web と X の検索、MCP、サブエージェントは、既定で渡しません。
+- 作業フォルダの外は、wrapper が読み取りを拒否するルールを渡します。実装モードでは編集も拒否します。閉じない場合の条件は [docs/security-model.md](docs/security-model.md) の「作業フォルダの外」にあります。
 - 秘密情報と設定のディレクトリ(`.env`、鍵、`.git`、`.ssh`、`.grok`、`.claude` など)は、作業フォルダの中にあっても読ませません。
 - 実装モードでは、`.git`、`.env`、`.grok`、スキルや CI の設定などへの編集も拒否します。
 - プロンプトはコマンドラインに展開せず、一時ファイルで渡します。
