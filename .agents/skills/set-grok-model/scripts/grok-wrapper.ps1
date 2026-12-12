@@ -844,14 +844,49 @@ try {
     $firstMalformed = ""
     $deadline = [DateTime]::UtcNow.AddSeconds($Timeout)
     $timedOut = $false
+    # How long to keep reading Grok's stdout (and waiting for its stderr) after Grok itself has exited. A leftover process that
+    # Grok started can keep the output pipes open, so the EOF never comes; once Grok has exited and this long has passed, stop
+    # waiting and go on with what was read. Fixed on purpose (no environment override).
+    $drainGraceMs = 5000
+    $exitSeenAt = $null
+    $lineTask = $null
+
+    # When reading is cut (deadline reached with Grok already exited, or the drain window is over), keep reading for this
+    # long so that lines already written are taken, then stop. A leftover process that keeps writing cannot hold the loop open.
+    $cutSettleMs = 200
+    $cutUntil = $null
+    $cutByGrace = $false
 
     while ($true) {
-        $remainingMs = [int]([Math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalMilliseconds))
-        if ($remainingMs -le 0) { if ($process.HasExited) { break }; $timedOut = $true; break }
-        $lineTask = $process.StandardOutput.ReadLineAsync()
-        if (-not $lineTask.Wait($remainingMs)) {
-            if ($lineTask.IsCompleted) { $line = $lineTask.Result } else { $timedOut = $true; break }
-        } else { $line = $lineTask.Result }
+        if ($null -eq $cutUntil) {
+            $now = [DateTime]::UtcNow
+            $remainingMs = [int]([Math]::Max(0, ($deadline - $now).TotalMilliseconds))
+            if ($null -eq $exitSeenAt -and $process.HasExited) { $exitSeenAt = $now }
+            if ($remainingMs -le 0) {
+                if (-not $process.HasExited) { $timedOut = $true; break }
+                $cutUntil = $now.AddMilliseconds($cutSettleMs)
+            } elseif ($null -ne $exitSeenAt -and ($now - $exitSeenAt).TotalMilliseconds -ge $drainGraceMs) {
+                $cutUntil = $now.AddMilliseconds($cutSettleMs)
+                $cutByGrace = $true
+            }
+        }
+        if ($null -ne $cutUntil) {
+            $waitMs = [int]($cutUntil - [DateTime]::UtcNow).TotalMilliseconds
+            if ($waitMs -le 0) {
+                if ($cutByGrace) { [Console]::Error.WriteLine("GROK: output drain cut 5s after grok exit (a leftover process may still hold the pipe)") }
+                break
+            }
+        } else {
+            $waitMs = [Math]::Min($remainingMs, 1000)
+            if ($null -ne $exitSeenAt) {
+                $waitMs = [Math]::Min($waitMs, [Math]::Max(1, [int]($drainGraceMs - ($now - $exitSeenAt).TotalMilliseconds)))
+            }
+        }
+        # An unfinished read is waited for again on the next turn; a new read is not started before it finishes.
+        if ($null -eq $lineTask) { $lineTask = $process.StandardOutput.ReadLineAsync() }
+        if (-not $lineTask.Wait($waitMs)) { continue }
+        $line = $lineTask.Result
+        $lineTask = $null
         if ($null -eq $line) { break }
         if ($line.Length -eq 0) { continue }
         if ($line[0] -eq [char]0xFEFF) { $line = $line.Substring(1) }
@@ -923,8 +958,14 @@ try {
         Write-SandboxWarningAfterKill $stderrTask $sandbox
         Fail 2 "grok timed out after ${Timeout}s"
     }
+    if ($null -eq $exitSeenAt) { $exitSeenAt = [DateTime]::UtcNow }
+    # A leftover process can hold the stderr pipe too: wait only for what is left of the window after Grok's exit (at least 1s).
+    $stderrWaitMs = [int][Math]::Max(1000, $drainGraceMs - ([DateTime]::UtcNow - $exitSeenAt).TotalMilliseconds)
     $stderr = ""
-    try { $stderr = [string]$stderrTask.Result } catch { $stderr = "" }
+    try {
+        if ($stderrTask.Wait($stderrWaitMs)) { $stderr = [string]$stderrTask.Result }
+        else { [Console]::Error.WriteLine("GROK: stderr drain cut (kept nothing)") }
+    } catch { $stderr = "" }
     if ($malformedCount -gt 0) { [Console]::Error.WriteLine("GROK: warning=$malformedCount non-JSON line(s) ignored; first: $firstMalformed") }
     Write-SandboxWarning $stderr $sandbox
     $deniedText = $denied -join ", "

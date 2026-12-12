@@ -18,6 +18,19 @@ fi
 [[ -n "${FAKE_GROK_SANDBOX_WARN:-}" ]] && printf '%s\n' "warning: sandbox could not be applied: this build has no sandbox enforcement for this platform. The 'read-only' profile is not in effect." >&2
 mode="${FAKE_MODE:-success}"
 if [[ "$mode" == "sleep" ]]; then sleep 5; mode="success"; fi
+# leftover-end / leftover-noend: a child that outlives this process keeps holding the output pipes (it ends by itself after 10 s).
+# leftover-end writes text and end; leftover-noend writes text only.
+no_end=""
+if [[ "$mode" == "leftover-end" || "$mode" == "leftover-noend" ]]; then
+    [[ "$mode" == "leftover-noend" ]] && no_end=1
+    sleep 10 &
+    mode="success"
+fi
+# leftover-flood: like leftover-end, but the child keeps writing lines to stdout without a pause (it ends by itself after 20 s).
+if [[ "$mode" == "leftover-flood" ]]; then
+    timeout 20 bash -c 'while :; do echo leftover-noise; done' &
+    mode="success"
+fi
 if [[ "$mode" == "fail" ]]; then echo "fake failure" >&2; exit 7; fi
 [[ "$mode" == "malformed" ]] && printf 'not json\n'
 [[ "$mode" == "tool" ]] && printf '%s\n' '{"type":"tool_call","toolCallId":"call_1","toolName":"read_file","status":"in_progress"}'
@@ -43,5 +56,6 @@ fi
 if [[ "$mode" != "empty" && "$mode" != "denied" && "$mode" != "error" ]]; then
     printf '%s\n' '{"type":"text","data":"fake response"}'
 fi
+[[ -n "$no_end" ]] && exit 0
 printf '{"type":"end","stopReason":"%s","sessionId":"00000000-0000-0000-0000-000000000001"}\n' "${FAKE_STOP:-EndTurn}"
 exit 0

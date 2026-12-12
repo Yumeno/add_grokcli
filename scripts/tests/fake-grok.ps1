@@ -26,6 +26,20 @@ function Write-Line($Obj) {
 }
 $mode = if ($env:FAKE_MODE) { $env:FAKE_MODE } else { "success" }
 if ($mode -eq "sleep") { Start-Sleep -Seconds 5; $mode = "success" }
+# leftover-end / leftover-noend: a child that outlives this process keeps holding the output pipes (it ends by itself after 10 s).
+# leftover-end writes text and end; leftover-noend writes text only.
+$noEnd = $false
+if ($mode -eq "leftover-end" -or $mode -eq "leftover-noend") {
+    $noEnd = ($mode -eq "leftover-noend")
+    Start-Process -FilePath "powershell" -ArgumentList "-NoProfile", "-Command", "Start-Sleep -Seconds 10" -NoNewWindow | Out-Null
+    $mode = "success"
+}
+# leftover-flood: like leftover-end, but the child keeps writing lines to stdout without a pause (it ends by itself after 20 s).
+if ($mode -eq "leftover-flood") {
+    $flood = '$e = (Get-Date).AddSeconds(20); while ((Get-Date) -lt $e) { [Console]::Out.WriteLine(\"leftover-noise\") }'
+    Start-Process -FilePath "powershell" -ArgumentList "-NoProfile", "-Command", $flood -NoNewWindow | Out-Null
+    $mode = "success"
+}
 if ($mode -eq "fail") { [Console]::Error.WriteLine("fake failure"); exit 7 }
 if ($mode -eq "malformed") { [Console]::Out.Write("not json`n") }
 if ($mode -eq "tool") { Write-Line @{ type = "tool_call"; toolCallId = "call_1"; toolName = "read_file"; status = "in_progress" } }
@@ -51,6 +65,7 @@ if ($mode -eq "error") { Write-Line @{ type = "error"; message = "boom" } }
 if ($mode -ne "empty" -and $mode -ne "denied" -and $mode -ne "error") {
     Write-Line @{ type = "text"; data = "fake response" }
 }
+if ($noEnd) { exit 0 }
 $stop = if ($env:FAKE_STOP) { $env:FAKE_STOP } else { "EndTurn" }
 Write-Line @{ type = "end"; stopReason = $stop; sessionId = "00000000-0000-0000-0000-000000000001" }
 exit 0
