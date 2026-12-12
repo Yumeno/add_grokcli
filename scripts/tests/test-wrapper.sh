@@ -380,6 +380,24 @@ t_leftover_end_short_timeout() {
     # It leaves at the deadline (3s): before the 5s drain window ends, and before the child closes the pipe (10s).
     [[ "$took" -lt 5 ]] || die "took ${took}s: $OUT"
 }
+t_leftover_flood() {
+    # The child writes without a pause for 20s. The wrapper leaves about 5s after grok exits, and at the deadline at the latest.
+    # Lines queued up to the cut are still processed, which takes a few seconds here; the limits leave room for that.
+    export FAKE_MODE=leftover-flood
+    local start=$SECONDS
+    run --prompt x --workdir "$WORK" --timeout 30
+    local took=$((SECONDS - start))
+    expect_rc 0
+    expect_match "$OUT" 'fake response'
+    expect_match "$OUT" 'GROK: output drain cut'
+    [[ "$took" -lt 15 ]] || die "took ${took}s"
+    start=$SECONDS
+    run --prompt x --workdir "$WORK" --timeout 3
+    took=$((SECONDS - start))
+    expect_rc 0
+    expect_match "$OUT" 'fake response'
+    [[ "$took" -lt 10 ]] || die "short deadline took ${took}s"
+}
 t_tool_and_denied() {
     export FAKE_MODE=tool
     run --prompt x --workdir "$WORK"
@@ -1254,6 +1272,7 @@ run_case "sandbox warning is surfaced on timeout with exit code 2" t_sandbox_war
 run_case "a leftover process holding the output pipe does not turn a finished run into a timeout (end event seen, drain)" t_leftover_end
 run_case "a leftover process holding the output pipe: no end event still fails as before, without waiting for the timeout (drain)" t_leftover_noend
 run_case "a leftover process holding the output pipe: a deadline shorter than the drain window is not a timeout once grok has exited (drain)" t_leftover_end_short_timeout
+run_case "a leftover process that keeps writing does not hold the wrapper past the drain window or the deadline (drain)" t_leftover_flood
 run_case "tool on stderr and denied" t_tool_and_denied
 run_case "policy denial is reported with its reason and the answer succeeds" t_policy_denied
 run_case "plain failed update is not a denial and shows its reason" t_failed_plain

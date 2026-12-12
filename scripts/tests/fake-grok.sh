@@ -26,6 +26,11 @@ if [[ "$mode" == "leftover-end" || "$mode" == "leftover-noend" ]]; then
     sleep 10 &
     mode="success"
 fi
+# leftover-flood: like leftover-end, but the child keeps writing lines to stdout without a pause (it ends by itself after 20 s).
+if [[ "$mode" == "leftover-flood" ]]; then
+    timeout 20 bash -c 'while :; do echo leftover-noise; done' &
+    mode="success"
+fi
 if [[ "$mode" == "fail" ]]; then echo "fake failure" >&2; exit 7; fi
 [[ "$mode" == "malformed" ]] && printf 'not json\n'
 [[ "$mode" == "tool" ]] && printf '%s\n' '{"type":"tool_call","toolCallId":"call_1","toolName":"read_file","status":"in_progress"}'

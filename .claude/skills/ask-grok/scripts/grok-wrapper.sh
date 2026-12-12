@@ -875,28 +875,47 @@ deadline = time.monotonic() + timeout
 # open, so the EOF never comes; once Grok has exited and this long has passed, stop waiting and go on with what was read.
 # Fixed on purpose (no environment override).
 DRAIN_GRACE = 5.0
+# When reading is cut, give the reader thread this long to hand over lines that were already written, then take
+# only the lines queued at that moment. A leftover process that keeps writing cannot hold the loop open.
+CUT_SETTLE = 0.2
 exit_seen_at = None
+cut_left = None
+cut_by_grace = False
 while True:
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        # The deadline is for Grok itself. If Grok has already exited, take what is queued and go on to the normal checks.
-        if proc.poll() is None:
-            timeout_fail()
-        if lines.empty():
+    if cut_left is None:
+        now = time.monotonic()
+        remaining = deadline - now
+        if exit_seen_at is None and proc.poll() is not None:
+            exit_seen_at = now
+        if remaining <= 0:
+            # The deadline is for Grok itself. If Grok has already exited, go on to the normal checks with what was read.
+            if proc.poll() is None:
+                timeout_fail()
+            cut_left = 0
+        elif exit_seen_at is not None and now - exit_seen_at >= DRAIN_GRACE:
+            cut_left = 0
+            cut_by_grace = True
+        if cut_left is not None:
+            time.sleep(CUT_SETTLE)
+            cut_left = lines.qsize()
+    if cut_left is not None:
+        if cut_left <= 0:
+            if cut_by_grace:
+                sys.stderr.write("GROK: output drain cut 5s after grok exit (a leftover process may still hold the pipe)\n")
             break
-    if exit_seen_at is None and proc.poll() is not None:
-        exit_seen_at = time.monotonic()
-    wait = max(0.01, min(remaining, 1))
-    if exit_seen_at is not None:
-        grace_left = DRAIN_GRACE - (time.monotonic() - exit_seen_at)
-        if grace_left <= 0 and lines.empty():
-            sys.stderr.write("GROK: output drain cut 5s after grok exit (a leftover process may still hold the pipe)\n")
-            break
-        wait = min(wait, max(0.01, grace_left))
-    try:
-        raw = lines.get(timeout=wait)
-    except queue.Empty:
-        continue
+        cut_left -= 1
+        try:
+            raw = lines.get_nowait()
+        except queue.Empty:
+            continue
+    else:
+        wait = max(0.01, min(remaining, 1))
+        if exit_seen_at is not None:
+            wait = min(wait, max(0.01, DRAIN_GRACE - (now - exit_seen_at)))
+        try:
+            raw = lines.get(timeout=wait)
+        except queue.Empty:
+            continue
     if raw is None:
         break
     line = raw.decode("utf-8", "replace").lstrip("﻿").rstrip("\r\n")
