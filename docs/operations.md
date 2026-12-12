@@ -185,4 +185,4 @@ wrapper は `--prompt-file`、`--output-format streaming-json`、`--tools`、`--
 
 ### deny の照合
 
-deny ルールの照合(コマンドの閉じたリスト、パスの閉じ込め)は Grok の実装の観察に基づく。Grok を更新したら `scripts/tests/real-grok-policy.*` と `scripts/tests/real-grok-paths.*` で確かめる(下の「テスト」)。
+deny ルールの照合(コマンドの閉じたリスト、パスの閉じ込め)は Grok の実装の観察に基づく。Grok を更新したら `scripts/tests/real-grok-policy.*` と `scripts/tests/real-grok-paths.*` で確かめる([testing.md](testing.md))。
