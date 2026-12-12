@@ -662,7 +662,7 @@ $readDenyRules = @(
     'Read(**/.env)', 'Read(**/.env.*)', 'Read(**/*.pem)', 'Read(**/*.key)', 'Read(**/*.p12)', 'Read(**/*.pfx)',
     'Read(**/id_rsa*)', 'Read(**/id_ed25519*)'
 )
-# This deny set is a superset of the Tier 1 list in grok-verify.ps1 / .sh and the README; keep both in step (shared file intentionally not used).
+# This deny set is a superset of the Tier 1 list in grok-verify.ps1 / .sh and docs/implement.md (the deny lists are in docs/security-model.md); keep both in step (shared file intentionally not used).
 $editDenyRules = @(
     'Edit(**/.git/**)', 'Edit(**/.gitmodules)', 'Edit(**/.env)', 'Edit(**/.env.*)',
     'Edit(**/.claude/settings*.json)', 'Edit(**/.mcp.json)',

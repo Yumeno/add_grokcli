@@ -44,7 +44,7 @@ def is_protected(rel):
     if name == ".env" or name.startswith(".env.") or name.endswith((".pem", ".key", ".p12", ".pfx")):
         return True
     # Tier 1: host/agent configuration that can execute code or widen permissions.
-    # Keep in step with the Edit deny rules in grok-wrapper.ps1 / .sh and the README.
+    # Keep in step with the Edit deny rules in grok-wrapper.ps1 / .sh, docs/implement.md and docs/security-model.md.
     if low in TIER1_FILES or low.startswith(TIER1_PREFIXES):
         return True
     if re.match(r"^\.claude/settings[^/]*\.json$", low):

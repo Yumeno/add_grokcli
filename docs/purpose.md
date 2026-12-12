@@ -26,7 +26,7 @@ Grok 版の階梯は次のとおり。
 | 1 | テキストと添付を見せる | コンテキスト、`-Attachment` |
 | 2 | Web と X の検索、ページとスレッドの取得、MCP | `-AllowWeb`、`-AllowMcp` |
 | 3 | リポジトリを直接読ませる | `ask-grok-with-context` で、`-WorkDir` |
-| 4 | 作業フォルダの外の読み取り | `-AllowOutsidePaths`(質問系と `grok-implement`。実装委任では読み取りだけが開き、外への編集の拒否は残る。閉じ込めのルールを作れないときと、PowerShell 版で引数の長さの上限を超えるときは、警告を出して編集の拒否も外れる(README の「作業フォルダの外」)。外を編集させたい依頼は、そのリポジトリを対象に委任する) |
+| 4 | 作業フォルダの外の読み取り | `-AllowOutsidePaths`(質問系と `grok-implement`。実装委任では読み取りだけが開き、外への編集の拒否は残る。閉じ込めのルールを作れないときと、PowerShell 版で引数の長さの上限を超えるときは、警告を出して編集の拒否も外れる([security-model.md](security-model.md) の「作業フォルダの外」)。外を編集させたい依頼は、そのリポジトリを対象に委任する) |
 | 5 | 編集(ガードと検収つき)。画像の生成と編集、動画の生成(動画編集と動画延長のツールは無い)は、仕様の行頭の `操作: 画像生成` などの行で開く | `grok-implement` |
 | 6 | 列挙したコマンドだけ実行 | `grok-implement` で、`-AllowCommand`、`-AllowCommandFile` と `GROK_ALLOW_DANGEROUS=1` |
 | 7 | 承認なしのシェル | `grok-implement` で、`-DangerouslySkipPermissions` と `GROK_ALLOW_DANGEROUS=1` |
@@ -49,7 +49,7 @@ Grok 版の階梯は次のとおり。
 2. 開ける手段は必ず用意する。ユーザーが望んだものを、スキルが理由をつけて拒まない。
 3. 開けるかどうかはユーザーが決める。ホスト側エージェントは自分の判断で開けない。ユーザーが決めたことを、重ねて問い直さない。
 4. wrapper が止められないもの(hooks、Windows のサンドボックスなど)は、限界として文書に書き、起きそうなときはユーザーに伝える。手順を積み増して、実装に無い守りを作ろうとしない。
-5. 文書は実装の説明である。README、SECURITY.md、SKILL.md は、実装がすることを正しく書く。
+5. 文書は実装の説明である。README、`docs/` の詳細文書、SECURITY.md、SKILL.md は、実装がすることを正しく書く。
 
 ## 注意する傾向
 
