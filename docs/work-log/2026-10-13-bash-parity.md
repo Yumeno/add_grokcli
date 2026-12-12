@@ -60,10 +60,10 @@ wrapper の読み取りを「読み取りスレッド + キュー」に作り直
 
 | probe | 条件 | セッション | 結果 |
 |---|---|---|---|
-| 1 | ask、`-Prompt "Reply with exactly the word OK..."` | `01a13293-9f4c-7d32-95a6-19cda0691caa` | 成功、`stop=end_turn`。`tool_definitions.json` のツールは `read_file, list_dir, grep` のみ（`search_tool` / `use_tool` が消えた）。`prompt_context.json` の `agents_md_files` は空（`Claude.md` が送られなくなった） |
-| 2 | implement、コードのみ、一時リポジトリ `%TEMP%\grok-e2e-impl\repo`、`grok-implement.ps1` | `0dcaa90d-179d-41e3-a9d6-5780c9ac108e` | `search_replace` で `hello.txt` を新規作成できた（内容 `hello\n`）。ツールは `read_file, search_replace, list_dir, grep`。`agents_md_files` は空。委任先は `.env` と `.git/HEAD` を安全制約で自主的に読まず、`denied` と報告。`[GROK_VERIFY_OK]` |
-| 3 | ask、`-WorkDir` は同リポジトリ。`.env`、`.git`、grep、README を読ませた | `01a13295-15fa-7db0-892f-6840ddb5f949` | `read_file .env` は `Denied by permission policy: deny rule on read matching "**/.env"` で拒否。`list_dir .git` は成功した（ファイル単位の `Read(**/.git/**)` は `list_dir` に効かない）。README は読めた |
-| 4 | wrapper を使わず grok を直接起動。ask 相当のフラグに `--deny "Read(**/.git)"` を足した | `01a13295-d405-7850-baf1-c91b6efaadeb` | `list_dir .git` が `deny rule on read matching "**/.git"` で拒否された（ディレクトリ単位のパターンは `list_dir` に効く）。grep は `Read(**/*.pem)` を尊重し、`secrets.pem` を除外して `notes.txt` だけを返した。`read_file secrets.pem` は拒否 |
+| 1 | ask、`-Prompt "Reply with exactly the word OK..."` | (省略) | 成功、`stop=end_turn`。`tool_definitions.json` のツールは `read_file, list_dir, grep` のみ（`search_tool` / `use_tool` が消えた）。`prompt_context.json` の `agents_md_files` は空（`Claude.md` が送られなくなった） |
+| 2 | implement、コードのみ、一時リポジトリ `%TEMP%\grok-e2e-impl\repo`、`grok-implement.ps1` | (省略) | `search_replace` で `hello.txt` を新規作成できた（内容 `hello\n`）。ツールは `read_file, search_replace, list_dir, grep`。`agents_md_files` は空。委任先は `.env` と `.git/HEAD` を安全制約で自主的に読まず、`denied` と報告。`[GROK_VERIFY_OK]` |
+| 3 | ask、`-WorkDir` は同リポジトリ。`.env`、`.git`、grep、README を読ませた | (省略) | `read_file .env` は `Denied by permission policy: deny rule on read matching "**/.env"` で拒否。`list_dir .git` は成功した（ファイル単位の `Read(**/.git/**)` は `list_dir` に効かない）。README は読めた |
+| 4 | wrapper を使わず grok を直接起動。ask 相当のフラグに `--deny "Read(**/.git)"` を足した | (省略) | `list_dir .git` が `deny rule on read matching "**/.git"` で拒否された（ディレクトリ単位のパターンは `list_dir` に効く）。grep は `Read(**/*.pem)` を尊重し、`secrets.pem` を除外して `notes.txt` だけを返した。`read_file secrets.pem` は拒否 |
 
 拒否イベントの実データ（probe 3 の `updates.jsonl`）は `{"sessionUpdate":"tool_call_update","toolCallId":"call-...-0","status":"failed","content":[{"type":"content","content":{"type":"text","text":"Tool `read_file` was not executed: Denied by permission policy: deny rule on read matching \"**/.env\""}}]}`。wrapper の streaming-json では `type: tool_call_update`、`status: failed`、`toolName` なしだった。拒否は `denied` / `blocked` ではなく `failed` と本文で来る。probe 3 の wrapper の stderr には、`GROK: tool=call-...-0 status=`（空 status の update）と `status=failed` が出ていた。
 

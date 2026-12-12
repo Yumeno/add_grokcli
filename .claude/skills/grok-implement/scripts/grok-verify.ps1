@@ -38,7 +38,7 @@ function Protected([string]$Path) {
         $p -ieq ".gitmodules" -or $name -ieq ".env" -or
         $name -ilike ".env.*" -or $name -imatch '\.(pem|key|p12|pfx)$' -or
         # Tier 1: host/agent configuration that can execute code or widen permissions.
-        # Keep in step with the Edit deny rules in grok-wrapper.ps1 / .sh and the README.
+        # Keep in step with the Edit deny rules in grok-wrapper.ps1 / .sh, docs/implement.md and docs/security-model.md.
         $p -imatch '^\.claude/settings[^/]*\.json$' -or $p -ieq ".mcp.json" -or
         $p -ieq ".cursor/hooks.json" -or $p -ieq ".cursor/mcp.json" -or
         $p -ieq ".grok/config.toml" -or $p -ieq ".grok/sandbox.toml" -or $p -ilike ".grok/hooks/*" -or
